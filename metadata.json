@@ -1,0 +1,8 @@
+{
+  "name": "Petak Umpet",
+  "description": "Game edukasi asesmen 3D mobile-first untuk Anak lengkap dengan leaderboard dan dashboard guru real-time permainan tradisional petak umpet.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
