@@ -7,7 +7,20 @@
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
     <meta name="theme-color" content="#0B182E" />
-    <link rel="icon" type="image/x-icon" href="./favicon.ico" />
+    <link rel="icon" type="image/x-icon" href="favicon.ico" />
+    <script data-gh-root-guard>
+      (function () {
+        if (/\.github\.io$/i.test(window.location.hostname)) {
+          var p = window.location.pathname;
+          if (!/\/docs(\/|$)/i.test(p)) {
+            var base = p.endsWith('/') ? p : p.replace(/\/index\.html$/i, '') + '/';
+            window.location.replace(
+              base + 'docs/' + window.location.search + window.location.hash,
+            );
+          }
+        }
+      })();
+    </script>
     <title>rem èrreman — bherka' tor ngèteg pa sèlè'</title>
     <meta
       name="description"
