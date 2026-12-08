@@ -19,9 +19,14 @@ import type { FruitHitEvent, PlayerPalEvent, RealtimeListeners } from './realtim
 import { staticFallbackEngine } from './staticFallbackEngine';
 
 const PEER_PREFIX = 'rem-erreman-room-';
+const BEACON_PREFIX = 'rem-erreman-beacon-';
 const HOST_ROOM_STORAGE_KEY = 'rem_erreman_host_room_code_v1';
+const PUBLIC_ROOM_STORAGE_KEY = 'rem_erreman_public_room_v1';
+const PUBLIC_ROOM_CHANNEL = 'rem_erreman_public_room_v1';
 const STUDENT_LB_CACHE_KEY = 'rem_erreman_student_lb_cache_v1';
 const ROOM_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const SAME_BROWSER_TTL_MS = 35_000;
+const MAX_BEACON_WATCHERS = 60;
 
 const PEER_ICE_CONFIG: RTCConfiguration = {
   iceServers: [
@@ -42,6 +47,49 @@ export interface PeerClientStatus {
   state: 'idle' | 'connecting' | 'connected' | 'error';
   roomCode: string | null;
   error: string | null;
+}
+
+export interface PublicActiveRoom {
+  roomCode: string;
+  connectedPeers: number;
+  source: 'local-host' | 'same-browser' | 'beacon' | 'url';
+  updatedAt: number;
+}
+
+interface StoredPublicRoomRecord {
+  active: boolean;
+  roomCode: string | null;
+  connectedPeers: number;
+  updatedAt: number;
+}
+
+type BeaconPacket = {
+  type: 'beacon:state';
+  active: boolean;
+  roomCode: string | null;
+  connectedPeers: number;
+};
+
+function computeSiteBeaconPeerId(): string {
+  if (typeof window === 'undefined') return `${BEACON_PREFIX}default`;
+  const host = (window.location.host || 'local').toLowerCase();
+  const segments = window.location.pathname
+    .replace(/\/index\.html$/i, '')
+    .split('/')
+    .filter(Boolean);
+  // Strip trailing /docs so GitHub Pages root and /docs share the exact same beacon ID
+  if (segments.length > 0 && segments[segments.length - 1].toLowerCase() === 'docs') {
+    segments.pop();
+  }
+  const key = `${host}/${segments.join('/')}`.toLowerCase();
+  // FNV-1a 32-bit hash -> clean 8-char hex PeerJS-safe suffix
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < key.length; i += 1) {
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  const hex = (hash >>> 0).toString(16).padStart(8, '0');
+  return `${BEACON_PREFIX}${hex}`;
 }
 
 export function normalizeRoomCode(raw: string): string {
@@ -204,6 +252,39 @@ class PeerMultiplayerManager {
     }
   >();
 
+  // === Public Active Room Discovery (Cross-Device Beacon + Same-Browser Sync) ===
+  private beaconPeer: Peer | null = null;
+  private beaconConns = new Map<string, DataConnection>();
+  private beaconHeartbeatTimer: number | null = null;
+  private beaconRetryTimer: number | null = null;
+  private publicChannel: BroadcastChannel | null = null;
+  private publicRoomListeners = new Set<(room: PublicActiveRoom | null) => void>();
+  private sameBrowserRoom: PublicActiveRoom | null = null;
+  private beaconDiscoveredRoom: PublicActiveRoom | null = null;
+  private urlRoomCode: string | null =
+    typeof window !== 'undefined' ? readRoomCodeFromUrl() || null : null;
+  private lastEmittedPublicKey = '';
+
+  // Watcher state (only runs while front page is visible & not hosting)
+  private isWatchingPublicRoom = false;
+  private watcherPeer: Peer | null = null;
+  private watcherConn: DataConnection | null = null;
+  private watcherRetryTimer: number | null = null;
+  private watcherRetryDelayMs = 3500;
+  private storageListenerBound: ((e: StorageEvent) => void) | null = null;
+  private visibilityListenerBound: (() => void) | null = null;
+
+  constructor() {
+    if (typeof window !== 'undefined') {
+      this.sameBrowserRoom = this.readFreshSameBrowserRoom();
+      window.addEventListener('pagehide', () => {
+        if (this.isHostRunning()) {
+          this.writeSameBrowserRoom(false, null, 0);
+        }
+      });
+    }
+  }
+
   // =========================================================================
   // TEACHER HOST MODE (Authoritative Room Host via PeerJS WebRTC)
   // =========================================================================
@@ -239,6 +320,7 @@ class PeerMultiplayerManager {
     };
     const snap = { ...this.hostStatus };
     this.hostStatusListeners.forEach((cb) => cb(snap));
+    this.syncPublicRoomFromHost();
   }
 
   private broadcastToStudents(packet: HostBroadcastPacket): void {
@@ -351,6 +433,7 @@ class PeerMultiplayerManager {
           roomCode: code,
           error: null,
         });
+        this.startPublicBeacon();
         resolve(code);
       });
 
@@ -553,6 +636,8 @@ class PeerMultiplayerManager {
       this.hostEngineSub = null;
     }
     staticFallbackEngine.setHostActive(false);
+
+    this.stopPublicBeacon();
 
     if (this.hostPeer) {
       try {
@@ -869,6 +954,502 @@ class PeerMultiplayerManager {
     rank: number;
   }> {
     return this.rpcCall('finishSession', { sessionId });
+  }
+
+  // =========================================================================
+  // PUBLIC ACTIVE ROOM DISCOVERY (Auto-show active Room Code on Front Page)
+  // =========================================================================
+
+  public getPublicActiveRoom(): PublicActiveRoom | null {
+    if (this.hostStatus.state === 'open' && this.hostStatus.roomCode) {
+      return {
+        roomCode: this.hostStatus.roomCode,
+        connectedPeers: this.hostStatus.connectedPeers,
+        source: 'local-host',
+        updatedAt: Date.now(),
+      };
+    }
+    if (
+      this.sameBrowserRoom &&
+      Date.now() - this.sameBrowserRoom.updatedAt <= SAME_BROWSER_TTL_MS
+    ) {
+      return { ...this.sameBrowserRoom };
+    }
+    if (this.beaconDiscoveredRoom) {
+      return { ...this.beaconDiscoveredRoom };
+    }
+    if (this.urlRoomCode) {
+      return {
+        roomCode: this.urlRoomCode,
+        connectedPeers: 0,
+        source: 'url',
+        updatedAt: Date.now(),
+      };
+    }
+    return null;
+  }
+
+  public subscribePublicRoom(
+    cb: (room: PublicActiveRoom | null) => void,
+  ): () => void {
+    this.publicRoomListeners.add(cb);
+    cb(this.getPublicActiveRoom());
+    return () => {
+      this.publicRoomListeners.delete(cb);
+    };
+  }
+
+  private notifyPublicRoomListeners(): void {
+    const current = this.getPublicActiveRoom();
+    const key = current
+      ? `${current.roomCode}|${current.connectedPeers}|${current.source}`
+      : 'none';
+    if (key === this.lastEmittedPublicKey) return;
+    this.lastEmittedPublicKey = key;
+    this.publicRoomListeners.forEach((cb) => cb(current ? { ...current } : null));
+  }
+
+  private ensurePublicChannel(): BroadcastChannel | null {
+    if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') {
+      return null;
+    }
+    if (!this.publicChannel) {
+      try {
+        this.publicChannel = new BroadcastChannel(PUBLIC_ROOM_CHANNEL);
+        this.publicChannel.onmessage = (evt: MessageEvent<StoredPublicRoomRecord>) => {
+          const data = evt.data;
+          if (!data || typeof data !== 'object') return;
+          if (data.active && typeof data.roomCode === 'string' && data.roomCode.length >= 4) {
+            this.sameBrowserRoom = {
+              roomCode: normalizeRoomCode(data.roomCode),
+              connectedPeers: Number(data.connectedPeers) || 0,
+              source: 'same-browser',
+              updatedAt: Date.now(),
+            };
+          } else {
+            this.sameBrowserRoom = null;
+          }
+          this.notifyPublicRoomListeners();
+        };
+      } catch {
+        this.publicChannel = null;
+      }
+    }
+    return this.publicChannel;
+  }
+
+  private readFreshSameBrowserRoom(): PublicActiveRoom | null {
+    if (typeof window === 'undefined') return null;
+    try {
+      const raw = window.localStorage.getItem(PUBLIC_ROOM_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<StoredPublicRoomRecord>;
+      if (
+        parsed.active &&
+        typeof parsed.roomCode === 'string' &&
+        parsed.roomCode.length >= 4 &&
+        typeof parsed.updatedAt === 'number' &&
+        Date.now() - parsed.updatedAt <= SAME_BROWSER_TTL_MS
+      ) {
+        return {
+          roomCode: normalizeRoomCode(parsed.roomCode),
+          connectedPeers: Number(parsed.connectedPeers) || 0,
+          source: 'same-browser',
+          updatedAt: parsed.updatedAt,
+        };
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+    return null;
+  }
+
+  private writeSameBrowserRoom(
+    active: boolean,
+    roomCode: string | null,
+    connectedPeers: number,
+  ): void {
+    if (typeof window === 'undefined') return;
+    const record: StoredPublicRoomRecord = {
+      active,
+      roomCode,
+      connectedPeers,
+      updatedAt: Date.now(),
+    };
+    try {
+      if (active && roomCode) {
+        window.localStorage.setItem(PUBLIC_ROOM_STORAGE_KEY, JSON.stringify(record));
+      } else {
+        window.localStorage.removeItem(PUBLIC_ROOM_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage write errors
+    }
+    const ch = this.ensurePublicChannel();
+    if (ch) {
+      try {
+        ch.postMessage(record);
+      } catch {
+        // Ignore broadcast errors
+      }
+    }
+  }
+
+  private syncPublicRoomFromHost(): void {
+    const isOpen = this.hostStatus.state === 'open' && Boolean(this.hostStatus.roomCode);
+    if (isOpen && this.hostStatus.roomCode) {
+      this.writeSameBrowserRoom(true, this.hostStatus.roomCode, this.hostStatus.connectedPeers);
+      this.broadcastPublicBeacon({
+        type: 'beacon:state',
+        active: true,
+        roomCode: this.hostStatus.roomCode,
+        connectedPeers: this.hostStatus.connectedPeers,
+      });
+    } else if (this.hostStatus.state === 'idle' || this.hostStatus.state === 'error') {
+      this.writeSameBrowserRoom(false, null, 0);
+      this.broadcastPublicBeacon({
+        type: 'beacon:state',
+        active: false,
+        roomCode: null,
+        connectedPeers: 0,
+      });
+    }
+    this.notifyPublicRoomListeners();
+  }
+
+  private broadcastPublicBeacon(packet: BeaconPacket): void {
+    for (const conn of this.beaconConns.values()) {
+      if (conn.open) {
+        try {
+          conn.send(packet);
+        } catch {
+          // Ignore closing channel
+        }
+      }
+    }
+  }
+
+  private startPublicBeacon(retryAttempt = 0): void {
+    if (typeof window === 'undefined' || !this.isHostRunning()) return;
+
+    // Keep same-browser storage heartbeat fresh every 12 seconds
+    if (this.beaconHeartbeatTimer !== null) {
+      window.clearInterval(this.beaconHeartbeatTimer);
+    }
+    this.beaconHeartbeatTimer = window.setInterval(() => {
+      if (this.isHostRunning() && this.hostStatus.roomCode) {
+        this.writeSameBrowserRoom(true, this.hostStatus.roomCode, this.hostStatus.connectedPeers);
+      }
+    }, 12_000);
+
+    // If beacon peer is already alive & open, just broadcast the latest room code
+    if (this.beaconPeer && !this.beaconPeer.destroyed && this.beaconPeer.open) {
+      this.syncPublicRoomFromHost();
+      return;
+    }
+
+    if (this.beaconRetryTimer !== null) {
+      window.clearTimeout(this.beaconRetryTimer);
+      this.beaconRetryTimer = null;
+    }
+
+    const beaconId = computeSiteBeaconPeerId();
+    const peer = new Peer(beaconId, {
+      debug: 0,
+      config: PEER_ICE_CONFIG,
+    });
+    this.beaconPeer = peer;
+
+    peer.on('open', () => {
+      if (this.beaconPeer !== peer) {
+        try {
+          peer.destroy();
+        } catch {
+          // Ignore
+        }
+        return;
+      }
+      this.syncPublicRoomFromHost();
+    });
+
+    peer.on('connection', (conn) => {
+      if (this.beaconPeer !== peer) return;
+      const key = conn.connectionId || conn.peer;
+      // Enforce lightweight watcher cap
+      if (this.beaconConns.size >= MAX_BEACON_WATCHERS) {
+        const oldestKey = this.beaconConns.keys().next().value;
+        if (oldestKey) {
+          const old = this.beaconConns.get(oldestKey);
+          this.beaconConns.delete(oldestKey);
+          try {
+            old?.close();
+          } catch {
+            // Ignore
+          }
+        }
+      }
+      this.beaconConns.set(key, conn);
+
+      conn.on('open', () => {
+        const isOpen = this.hostStatus.state === 'open' && Boolean(this.hostStatus.roomCode);
+        try {
+          conn.send({
+            type: 'beacon:state',
+            active: isOpen,
+            roomCode: isOpen ? this.hostStatus.roomCode : null,
+            connectedPeers: isOpen ? this.hostStatus.connectedPeers : 0,
+          } satisfies BeaconPacket);
+        } catch {
+          // Ignore
+        }
+      });
+
+      const removeConn = () => {
+        this.beaconConns.delete(key);
+      };
+      conn.on('close', removeConn);
+      conn.on('error', removeConn);
+    });
+
+    peer.on('disconnected', () => {
+      if (this.beaconPeer === peer && !peer.destroyed && this.isHostRunning()) {
+        try {
+          peer.reconnect();
+        } catch {
+          // Ignore
+        }
+      }
+    });
+
+    peer.on('error', (err: Error & { type?: string }) => {
+      // Best-effort non-blocking beacon: never disturb the main host room
+      if (this.beaconPeer !== peer) return;
+      if (err?.type === 'unavailable-id' && retryAttempt < 2 && this.isHostRunning()) {
+        try {
+          peer.destroy();
+        } catch {
+          // Ignore
+        }
+        this.beaconPeer = null;
+        this.beaconRetryTimer = window.setTimeout(() => {
+          this.beaconRetryTimer = null;
+          this.startPublicBeacon(retryAttempt + 1);
+        }, 1600);
+      }
+    });
+  }
+
+  private stopPublicBeacon(): void {
+    if (this.beaconHeartbeatTimer !== null) {
+      window.clearInterval(this.beaconHeartbeatTimer);
+      this.beaconHeartbeatTimer = null;
+    }
+    if (this.beaconRetryTimer !== null) {
+      window.clearTimeout(this.beaconRetryTimer);
+      this.beaconRetryTimer = null;
+    }
+    this.broadcastPublicBeacon({
+      type: 'beacon:state',
+      active: false,
+      roomCode: null,
+      connectedPeers: 0,
+    });
+    for (const conn of this.beaconConns.values()) {
+      try {
+        conn.close();
+      } catch {
+        // Ignore
+      }
+    }
+    this.beaconConns.clear();
+    if (this.beaconPeer) {
+      try {
+        this.beaconPeer.destroy();
+      } catch {
+        // Ignore
+      }
+      this.beaconPeer = null;
+    }
+    this.writeSameBrowserRoom(false, null, 0);
+  }
+
+  public startPublicRoomWatch(): void {
+    if (typeof window === 'undefined' || this.isWatchingPublicRoom) return;
+    this.isWatchingPublicRoom = true;
+    this.watcherRetryDelayMs = 3500;
+    this.ensurePublicChannel();
+
+    // Sync from localStorage across same-browser tabs
+    this.sameBrowserRoom = this.readFreshSameBrowserRoom();
+    this.notifyPublicRoomListeners();
+
+    if (!this.storageListenerBound) {
+      this.storageListenerBound = (e: StorageEvent) => {
+        if (e.key !== PUBLIC_ROOM_STORAGE_KEY) return;
+        this.sameBrowserRoom = this.readFreshSameBrowserRoom();
+        this.notifyPublicRoomListeners();
+      };
+      window.addEventListener('storage', this.storageListenerBound);
+    }
+
+    if (!this.visibilityListenerBound) {
+      this.visibilityListenerBound = () => {
+        if (
+          document.visibilityState === 'visible' &&
+          this.isWatchingPublicRoom &&
+          !this.isHostRunning() &&
+          (!this.watcherConn || !this.watcherConn.open)
+        ) {
+          this.watcherRetryDelayMs = 2500;
+          this.attemptConnectBeacon();
+        }
+      };
+      document.addEventListener('visibilitychange', this.visibilityListenerBound);
+    }
+
+    // Start cross-device PeerJS beacon watch (skipped if this tab is already host)
+    if (!this.isHostRunning()) {
+      this.attemptConnectBeacon();
+    }
+  }
+
+  public stopPublicRoomWatch(): void {
+    this.isWatchingPublicRoom = false;
+    if (this.watcherRetryTimer !== null) {
+      window.clearTimeout(this.watcherRetryTimer);
+      this.watcherRetryTimer = null;
+    }
+    if (this.storageListenerBound && typeof window !== 'undefined') {
+      window.removeEventListener('storage', this.storageListenerBound);
+      this.storageListenerBound = null;
+    }
+    if (this.visibilityListenerBound && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.visibilityListenerBound);
+      this.visibilityListenerBound = null;
+    }
+    this.teardownWatcherPeer();
+  }
+
+  private teardownWatcherPeer(): void {
+    if (this.watcherConn) {
+      try {
+        this.watcherConn.close();
+      } catch {
+        // Ignore
+      }
+      this.watcherConn = null;
+    }
+    if (this.watcherPeer) {
+      try {
+        this.watcherPeer.destroy();
+      } catch {
+        // Ignore
+      }
+      this.watcherPeer = null;
+    }
+  }
+
+  private scheduleWatcherRetry(): void {
+    if (!this.isWatchingPublicRoom || this.isHostRunning()) return;
+    if (this.watcherRetryTimer !== null) return;
+    const delay = this.watcherRetryDelayMs;
+    this.watcherRetryDelayMs = Math.min(10_000, Math.round(this.watcherRetryDelayMs * 1.35));
+    this.watcherRetryTimer = window.setTimeout(() => {
+      this.watcherRetryTimer = null;
+      if (!this.isWatchingPublicRoom || this.isHostRunning()) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        this.scheduleWatcherRetry();
+        return;
+      }
+      this.attemptConnectBeacon();
+    }, delay);
+  }
+
+  private attemptConnectBeacon(): void {
+    if (!this.isWatchingPublicRoom || this.isHostRunning()) return;
+    if (this.watcherConn?.open) return;
+
+    if (this.watcherRetryTimer !== null) {
+      window.clearTimeout(this.watcherRetryTimer);
+      this.watcherRetryTimer = null;
+    }
+
+    this.teardownWatcherPeer();
+
+    const beaconId = computeSiteBeaconPeerId();
+    const peer = new Peer({
+      debug: 0,
+      config: PEER_ICE_CONFIG,
+    });
+    this.watcherPeer = peer;
+
+    let failed = false;
+    const handleFailure = () => {
+      if (failed || this.watcherPeer !== peer) return;
+      failed = true;
+      this.teardownWatcherPeer();
+      this.scheduleWatcherRetry();
+    };
+
+    const connectTimeout = window.setTimeout(() => {
+      if (!this.watcherConn?.open) {
+        handleFailure();
+      }
+    }, 6500);
+
+    peer.on('open', () => {
+      if (this.watcherPeer !== peer || !this.isWatchingPublicRoom) {
+        window.clearTimeout(connectTimeout);
+        this.teardownWatcherPeer();
+        return;
+      }
+      const conn = peer.connect(beaconId, { reliable: true });
+      this.watcherConn = conn;
+
+      conn.on('open', () => {
+        window.clearTimeout(connectTimeout);
+        this.watcherRetryDelayMs = 3500;
+      });
+
+      conn.on('data', (raw) => {
+        if (!raw || typeof raw !== 'object') return;
+        const pkt = raw as Partial<BeaconPacket>;
+        if (pkt.type !== 'beacon:state') return;
+        if (pkt.active && typeof pkt.roomCode === 'string' && pkt.roomCode.length >= 4) {
+          this.beaconDiscoveredRoom = {
+            roomCode: normalizeRoomCode(pkt.roomCode),
+            connectedPeers: Number(pkt.connectedPeers) || 0,
+            source: 'beacon',
+            updatedAt: Date.now(),
+          };
+        } else {
+          this.beaconDiscoveredRoom = null;
+        }
+        this.notifyPublicRoomListeners();
+      });
+
+      conn.on('close', () => {
+        window.clearTimeout(connectTimeout);
+        if (this.watcherConn === conn) {
+          this.watcherConn = null;
+        }
+        if (this.beaconDiscoveredRoom) {
+          this.beaconDiscoveredRoom = null;
+          this.notifyPublicRoomListeners();
+        }
+        handleFailure();
+      });
+
+      conn.on('error', () => {
+        window.clearTimeout(connectTimeout);
+        handleFailure();
+      });
+    });
+
+    peer.on('error', () => {
+      window.clearTimeout(connectTimeout);
+      handleFailure();
+    });
   }
 }
 

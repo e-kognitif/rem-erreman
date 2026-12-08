@@ -37,6 +37,7 @@ import {
 } from './components/HideAndSeekScene';
 import { LeaderboardModal } from './components/LeaderboardModal';
 import { PlayControlsOverlay } from './components/PlayControlsOverlay';
+import { PublicRoomCodeBanner } from './components/PublicRoomCodeBanner';
 import { QuestionSheet } from './components/QuestionSheet';
 import { RoughHighlight } from './components/RoughHighlight';
 import { TeacherDashboard } from './components/TeacherDashboard';
@@ -54,7 +55,7 @@ import {
   normalizeRoomCode,
   peerMultiplayer,
   readRoomCodeFromUrl,
-  type PeerHostStatus,
+  type PublicActiveRoom,
 } from './services/peerMultiplayer';
 import {
   AVATAR_PRESETS,
@@ -197,8 +198,8 @@ export function App() {
     typeof window !== 'undefined' ? readRoomCodeFromUrl() : '',
   );
   const [activeRoomCode, setActiveRoomCode] = useState<string | null>(null);
-  const [hostStatus, setHostStatus] = useState<PeerHostStatus>(() =>
-    peerMultiplayer.getHostStatus(),
+  const [publicActiveRoom, setPublicActiveRoom] = useState<PublicActiveRoom | null>(() =>
+    peerMultiplayer.getPublicActiveRoom(),
   );
   const [selectedAvatar, setSelectedAvatar] = useState<AvatarConfig>({
     ...AVATAR_PRESETS[0].defaultConfig,
@@ -591,8 +592,8 @@ export function App() {
     conn.connect();
     realtimeRef.current = conn;
 
-    const unsubHostStatus = peerMultiplayer.subscribeHostStatus((st) => {
-      setHostStatus(st);
+    const unsubPublicRoom = peerMultiplayer.subscribePublicRoom((room) => {
+      setPublicActiveRoom(room);
     });
     const unsubHostDash = peerMultiplayer.subscribeHostDashboard((dash) => {
       setTeacherDashboard(dash);
@@ -601,7 +602,7 @@ export function App() {
 
     return () => {
       active = false;
-      unsubHostStatus();
+      unsubPublicRoom();
       unsubHostDash();
       conn.disconnect();
       realtimeRef.current = null;
@@ -610,6 +611,18 @@ export function App() {
       }
     };
   }, [pushEventBanner, triggerCelebration]);
+
+  // Watch for active class Room Code only while on the public front page
+  useEffect(() => {
+    if (phase !== 'title') {
+      peerMultiplayer.stopPublicRoomWatch();
+      return;
+    }
+    peerMultiplayer.startPublicRoomWatch();
+    return () => {
+      peerMultiplayer.stopPublicRoomWatch();
+    };
+  }, [phase]);
 
   // Persist active session locally for accidental refresh recovery
   useEffect(() => {
@@ -1135,99 +1148,106 @@ export function App() {
       {/* ================================================================= */}
       {phase === 'title' && (
         <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-3 sm:p-6">
-          <header className="pointer-events-auto flex items-start justify-between gap-3">
-            {/* World-Class Game Title & Subtitle Crest: rem èrreman / bherka' tor ngèteg pa sèlè' */}
-            <div className="relative overflow-hidden rounded-2xl border border-[#F2B84B]/55 bg-[#0B182E]/95 px-4 py-2.5 text-white shadow-2xl ring-1 ring-black/40 sm:px-5 sm:py-3">
+          <div className="flex flex-col">
+            <header className="pointer-events-auto flex items-start justify-between gap-3">
+              {/* World-Class Game Title & Subtitle Crest: rem èrreman / bherka' tor ngèteg pa sèlè' */}
+              <div className="relative overflow-hidden rounded-2xl border border-[#F2B84B]/55 bg-[#0B182E]/95 px-4 py-2.5 text-white shadow-2xl ring-1 ring-black/40 sm:px-5 sm:py-3">
+                <div className="flex items-center gap-2">
+                  <span className="inline-block h-2 w-2 rotate-45 bg-[#C83E2B] ring-1 ring-[#F2B84B]" />
+                  <h1 className="font-display text-2xl leading-none font-bold tracking-tight text-[#FAF6EE] sm:text-3xl">
+                    rem <span className="text-[#F2B84B]">èrreman</span>
+                  </h1>
+                </div>
+                <div className="mt-1.5 flex items-center gap-2 border-t border-[#F2B84B]/25 pt-1">
+                  <p className="font-display text-xs leading-none font-semibold tracking-wide text-[#FDE047] italic sm:text-[13px]">
+                    bherka&apos; tor ngèteg pa sèlè&apos;
+                  </p>
+                </div>
+              </div>
+
               <div className="flex items-center gap-2">
-                <span className="inline-block h-2 w-2 rotate-45 bg-[#C83E2B] ring-1 ring-[#F2B84B]" />
-                <h1 className="font-display text-2xl leading-none font-bold tracking-tight text-[#FAF6EE] sm:text-3xl">
-                  rem <span className="text-[#F2B84B]">èrreman</span>
-                </h1>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playUiClick();
+                    setShowHowToPlay(true);
+                  }}
+                  aria-label="Petunjuk Cara Bermain"
+                  title="Petunjuk Cara Bermain"
+                  className="flex h-11 items-center gap-1.5 rounded-xl bg-[#C83E2B] px-3.5 text-xs font-bold text-[#FEF08A] shadow-lg ring-1 ring-[#F2B84B]/50 transition-colors hover:bg-[#AE3220]"
+                >
+                  <HelpCircle className="h-4 w-4" />
+                  <span className="hidden sm:inline">Cara Main</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playUiClick();
+                    setShowLeaderboard(true);
+                  }}
+                  aria-label="Buka Papan Peringkat"
+                  title="Papan Peringkat"
+                  className="flex h-11 items-center gap-1.5 rounded-xl bg-[#0B182E]/90 px-3.5 text-xs font-bold text-[#F2B84B] shadow-lg ring-1 ring-white/15 transition-colors hover:bg-[#142747]"
+                >
+                  <Trophy className="h-4 w-4" />
+                  <span className="hidden sm:inline">Peringkat</span>
+                </button>
+                {/* Icon-only Teacher Dashboard Button */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playUiClick();
+                    setShowTeacher(true);
+                  }}
+                  aria-label="Dashboard Guru"
+                  title="Dashboard Guru"
+                  className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#0B182E]/90 text-white shadow-lg ring-1 ring-white/15 transition-colors hover:bg-[#142747]"
+                >
+                  <Lock className="h-4 w-4 text-[#F2B84B]" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleMute}
+                  aria-label={muted ? 'Nyalakan suara' : 'Matikan suara'}
+                  title={muted ? 'Nyalakan suara' : 'Matikan suara'}
+                  className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#0B182E]/90 text-white shadow-lg ring-1 ring-white/15 transition-colors hover:bg-[#142747]"
+                >
+                  {muted ? (
+                    <VolumeX className="h-4 w-4 text-[#F87171]" />
+                  ) : (
+                    <Volume2 className="h-4 w-4 text-[#F2B84B]" />
+                  )}
+                </button>
               </div>
-              <div className="mt-1.5 flex items-center gap-2 border-t border-[#F2B84B]/25 pt-1">
-                <p className="font-display text-xs leading-none font-semibold tracking-wide text-[#FDE047] italic sm:text-[13px]">
-                  bherka&apos; tor ngèteg pa sèlè&apos;
-                </p>
-              </div>
-            </div>
+            </header>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playUiClick();
-                  setShowHowToPlay(true);
-                }}
-                aria-label="Petunjuk Cara Bermain"
-                title="Petunjuk Cara Bermain"
-                className="flex h-11 items-center gap-1.5 rounded-xl bg-[#C83E2B] px-3.5 text-xs font-bold text-[#FEF08A] shadow-lg ring-1 ring-[#F2B84B]/50 transition-colors hover:bg-[#AE3220]"
-              >
-                <HelpCircle className="h-4 w-4" />
-                <span className="hidden sm:inline">Cara Main</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playUiClick();
-                  setShowLeaderboard(true);
-                }}
-                aria-label="Buka Papan Peringkat"
-                title="Papan Peringkat"
-                className="flex h-11 items-center gap-1.5 rounded-xl bg-[#0B182E]/90 px-3.5 text-xs font-bold text-[#F2B84B] shadow-lg ring-1 ring-white/15 transition-colors hover:bg-[#142747]"
-              >
-                <Trophy className="h-4 w-4" />
-                <span className="hidden sm:inline">Peringkat</span>
-              </button>
-              {/* Icon-only Teacher Dashboard Button */}
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playUiClick();
-                  setShowTeacher(true);
-                }}
-                aria-label="Dashboard Guru"
-                title="Dashboard Guru"
-                className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#0B182E]/90 text-white shadow-lg ring-1 ring-white/15 transition-colors hover:bg-[#142747]"
-              >
-                <Lock className="h-4 w-4 text-[#F2B84B]" />
-              </button>
-              <button
-                type="button"
-                onClick={handleToggleMute}
-                aria-label={muted ? 'Nyalakan suara' : 'Matikan suara'}
-                title={muted ? 'Nyalakan suara' : 'Matikan suara'}
-                className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#0B182E]/90 text-white shadow-lg ring-1 ring-white/15 transition-colors hover:bg-[#142747]"
-              >
-                {muted ? (
-                  <VolumeX className="h-4 w-4 text-[#F87171]" />
-                ) : (
-                  <Volume2 className="h-4 w-4 text-[#F2B84B]" />
-                )}
-              </button>
-            </div>
-          </header>
+            {/* Mobile & Tablet Auto-Displayed Active Class Room Code Banner */}
+            <AnimatePresence>
+              {publicActiveRoom && (
+                <PublicRoomCodeBanner
+                  room={publicActiveRoom}
+                  currentInputCode={roomCodeInput}
+                  variant="mobile"
+                  onApplyCode={(code) => setRoomCodeInput(normalizeRoomCode(code))}
+                  onOpenTeacherDashboard={() => setShowTeacher(true)}
+                />
+              )}
+            </AnimatePresence>
+          </div>
 
-          {/* Subtle drag hint + Active Host Room indicator if Teacher minimized Dashboard */}
-          <div className="pointer-events-none hidden flex-col items-start gap-2 lg:flex">
-            {hostStatus.state === 'open' && hostStatus.roomCode && (
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playUiClick();
-                  setShowTeacher(true);
-                }}
-                className="pointer-events-auto ml-4 flex items-center gap-2 rounded-xl border border-[#34D399]/50 bg-[#064E3B]/95 px-3.5 py-2 text-xs font-bold text-white shadow-lg transition-colors hover:bg-[#065F46]"
-              >
-                <Wifi className="h-3.5 w-3.5 text-[#34D399]" />
-                <span>
-                  Host Room Aktif:{' '}
-                  <span className="font-mono tracking-wider text-[#FDE047]">
-                    {hostStatus.roomCode}
-                  </span>{' '}
-                  · {hostStatus.connectedPeers} siswa
-                </span>
-              </button>
-            )}
+          {/* Desktop / Projector Large Modern Active Class Room Code + 360 Hint */}
+          <div className="pointer-events-none hidden flex-col items-start gap-2.5 lg:flex">
+            <AnimatePresence>
+              {publicActiveRoom && (
+                <PublicRoomCodeBanner
+                  room={publicActiveRoom}
+                  currentInputCode={roomCodeInput}
+                  variant="desktop"
+                  onApplyCode={(code) => setRoomCodeInput(normalizeRoomCode(code))}
+                  onOpenTeacherDashboard={() => setShowTeacher(true)}
+                />
+              )}
+            </AnimatePresence>
             <div className="ml-4 rounded-xl bg-[#0B182E]/84 px-3.5 py-2 text-xs font-semibold text-white/90 shadow-md ring-1 ring-white/15">
               Geser karakter 360° · Penjaga:{' '}
               <span className="text-[#F2B84B]">
@@ -1368,11 +1388,25 @@ export function App() {
                         <Wifi className="h-3.5 w-3.5 text-[#0D8A5F]" />
                         <span>Kode Room Guru</span>
                       </label>
-                      <span className="text-[10px] font-semibold text-[#525B6B]">
-                        {roomCodeInput.trim()
-                          ? 'Mode Kelas P2P'
-                          : 'Kosongkan = Main Sendiri'}
-                      </span>
+                      {publicActiveRoom &&
+                      roomCodeInput.trim().toUpperCase() !== publicActiveRoom.roomCode ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundEngine.playUiClick();
+                            setRoomCodeInput(publicActiveRoom.roomCode);
+                          }}
+                          className="font-mono text-[11px] font-bold text-[#0D8A5F] transition-colors hover:text-[#065F46] hover:underline"
+                        >
+                          Pakai {publicActiveRoom.roomCode}
+                        </button>
+                      ) : (
+                        <span className="text-[10px] font-semibold text-[#525B6B]">
+                          {roomCodeInput.trim()
+                            ? 'Mode Kelas P2P'
+                            : 'Kosongkan = Main Sendiri'}
+                        </span>
+                      )}
                     </div>
                     <input
                       id="room-code-input"
@@ -1380,8 +1414,12 @@ export function App() {
                       maxLength={8}
                       value={roomCodeInput}
                       onChange={(e) => setRoomCodeInput(normalizeRoomCode(e.target.value))}
-                      placeholder="Contoh: MDR4K (dari Guru)"
-                      className="mt-1 h-9 w-full rounded-xl border border-[#0B182E]/15 bg-[#FAF6EE]/70 px-3 font-mono text-xs font-bold tracking-[0.2em] text-[#0B182E] uppercase outline-none transition-colors placeholder:font-sans placeholder:font-normal placeholder:tracking-normal placeholder:normal-case focus:border-[#0D8A5F] focus:bg-white"
+                      placeholder={
+                        publicActiveRoom
+                          ? `Masukkan ${publicActiveRoom.roomCode} (Room Aktif)`
+                          : 'Contoh: MDR4K (dari Guru)'
+                      }
+                      className="mt-1 h-10 w-full rounded-xl border border-[#0B182E]/15 bg-[#FAF6EE]/70 px-3 font-mono text-base font-bold tracking-[0.24em] text-[#0B182E] uppercase outline-none transition-colors placeholder:font-sans placeholder:text-xs placeholder:font-normal placeholder:tracking-normal placeholder:normal-case focus:border-[#0D8A5F] focus:bg-white"
                     />
                   </div>
                 </div>

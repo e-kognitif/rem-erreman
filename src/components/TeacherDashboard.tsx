@@ -765,11 +765,10 @@ export function TeacherDashboard({
                 <ol className="mt-2.5 grid grid-cols-1 gap-2 text-xs leading-relaxed text-white/82 sm:grid-cols-2 lg:grid-cols-4">
                   <li className="rounded-xl bg-white/6 p-2.5">
                     <strong className="text-[#FDE047]">1. Buka Room:</strong> Klik{' '}
-                    <strong>Buka Room Kelas</strong> agar Kode Room 5 huruf muncul di layar.
+                    <strong>Buka Room Kelas</strong> agar Kode Room 5 huruf langsung tampil otomatis di halaman depan publik.
                   </li>
                   <li className="rounded-xl bg-white/6 p-2.5">
-                    <strong className="text-[#FDE047]">2. Bagikan ke Siswa:</strong> Sebutkan{' '}
-                    <strong>Kode Room</strong> atau kirim <strong>Salin Tautan Siswa</strong> ke grup kelas.
+                    <strong className="text-[#FDE047]">2. Siswa Masuk:</strong> Siswa tinggal ketuk <strong>Pakai Kode</strong> di halaman depan atau masukkan kode besar yang tampil di layar.
                   </li>
                   <li className="rounded-xl bg-white/6 p-2.5">
                     <strong className="text-[#FDE047]">3. Biarkan Tab Terbuka:</strong> Selama permainan berjalan, jaga tab browser Guru tetap terbuka sebagai Host.
