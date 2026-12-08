@@ -49,7 +49,7 @@ export function PublicRoomCodeBanner({
         animate={{ opacity: 1, y: 0 }}
         exit={{ opacity: 0, y: -8 }}
         transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-        className="pointer-events-auto mt-2 flex items-center justify-between gap-3 rounded-2xl border border-[#F2B84B]/55 bg-[#0B182E]/95 px-3.5 py-2.5 text-white shadow-xl ring-1 ring-black/40 backdrop-blur-md lg:hidden"
+        className="pointer-events-auto flex items-center justify-between gap-2.5 rounded-2xl border border-[#F2B84B]/55 bg-[#0B182E]/95 px-3 py-2 text-white shadow-xl ring-1 ring-black/40 backdrop-blur-md sm:gap-3 sm:px-3.5 sm:py-2.5 md:hidden"
         aria-live="polite"
       >
         <div className="min-w-0">
@@ -144,10 +144,10 @@ export function PublicRoomCodeBanner({
       transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
       aria-label="Kode Room Kelas Aktif"
       aria-live="polite"
-      className="pointer-events-auto ml-4 w-fit max-w-[440px] rounded-2xl border border-[#F2B84B]/55 bg-[#0B182E]/95 p-4 text-white shadow-2xl ring-1 ring-black/40 backdrop-blur-md xl:p-5"
+      className="pointer-events-auto w-fit max-w-full rounded-2xl border border-[#F2B84B]/55 bg-[#0B182E]/95 p-3.5 text-white shadow-2xl ring-1 ring-black/40 backdrop-blur-md lg:p-4 xl:p-5"
     >
       {/* Clean unboxed metadata row */}
-      <div className="flex items-center justify-between gap-4 text-xs font-semibold text-white/80">
+      <div className="flex items-center justify-between gap-3 text-xs font-semibold text-white/80">
         <div className="flex items-center gap-2">
           <Radio className="h-4 w-4 shrink-0 text-[#34D399]" />
           <span>Kode Room Kelas Aktif</span>
@@ -157,7 +157,7 @@ export function PublicRoomCodeBanner({
                 ·
               </span>
               <span className="tabular-nums text-[#F2B84B]">
-                {room.connectedPeers} siswa terhubung
+                {room.connectedPeers} siswa
               </span>
             </>
           )}
@@ -169,12 +169,12 @@ export function PublicRoomCodeBanner({
         type="button"
         onClick={isLocalHost ? handleCopy : handleApply}
         title={isLocalHost ? 'Klik untuk menyalin Kode Room' : 'Klik untuk mengisi Kode Room otomatis'}
-        className="mt-3 flex items-center gap-2 rounded-xl text-left transition-transform active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F2B84B]"
+        className="mt-2.5 flex flex-wrap items-center gap-1.5 rounded-xl text-left transition-transform active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F2B84B] lg:mt-3 lg:gap-2"
       >
         {chars.map((ch, idx) => (
           <span
             key={`${ch}-${idx}`}
-            className="flex h-14 min-w-[48px] items-center justify-center rounded-xl border border-[#F2B84B]/35 bg-[#132645] font-mono text-4xl leading-none font-bold text-[#FDE047] tabular-nums shadow-inner xl:h-16 xl:min-w-[56px] xl:text-[2.75rem]"
+            className="flex h-12 min-w-[40px] items-center justify-center rounded-xl border border-[#F2B84B]/35 bg-[#132645] font-mono text-3xl leading-none font-bold text-[#FDE047] tabular-nums shadow-inner lg:h-14 lg:min-w-[48px] lg:text-4xl xl:h-16 xl:min-w-[56px] xl:text-[2.75rem]"
           >
             {ch}
           </span>

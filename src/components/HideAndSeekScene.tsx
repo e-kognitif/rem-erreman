@@ -734,13 +734,15 @@ export function HideAndSeekScene({
         });
 
         const vw = container.clientWidth || window.innerWidth;
-        const isDesktop = vw >= 1024;
-        if (isDesktop) {
+        if (vw >= 1024) {
           tmpDesiredCamPos.set(1.28, 2.02, 8.5 + 6.55);
           tmpCamTarget.set(1.28, 1.54, 8.5);
+        } else if (vw >= 768) {
+          tmpDesiredCamPos.set(1.36, 1.98, 8.5 + 7.15);
+          tmpCamTarget.set(1.36, 1.48, 8.5);
         } else {
-          tmpDesiredCamPos.set(0, 1.9, 8.5 + 8.35);
-          tmpCamTarget.set(0, 0.34, 8.5);
+          tmpDesiredCamPos.set(0, 1.95, 8.5 + 8.65);
+          tmpCamTarget.set(0, 0.22, 8.5);
         }
         camera.position.lerp(tmpDesiredCamPos, 1 - Math.exp(-5.5 * dt));
         camera.lookAt(tmpCamTarget);

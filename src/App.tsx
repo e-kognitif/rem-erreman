@@ -1147,123 +1147,127 @@ export function App() {
       {/* SCREEN 1: TITLE STUDIO & NUSANTARA CHARACTER CREATOR              */}
       {/* ================================================================= */}
       {phase === 'title' && (
-        <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-3 sm:p-6">
-          <div className="flex flex-col">
-            <header className="pointer-events-auto flex items-start justify-between gap-3">
-              {/* World-Class Game Title & Subtitle Crest: rem èrreman / bherka' tor ngèteg pa sèlè' */}
-              <div className="relative overflow-hidden rounded-2xl border border-[#F2B84B]/55 bg-[#0B182E]/95 px-4 py-2.5 text-white shadow-2xl ring-1 ring-black/40 sm:px-5 sm:py-3">
-                <div className="flex items-center gap-2">
-                  <span className="inline-block h-2 w-2 rotate-45 bg-[#C83E2B] ring-1 ring-[#F2B84B]" />
-                  <h1 className="font-display text-2xl leading-none font-bold tracking-tight text-[#FAF6EE] sm:text-3xl">
-                    rem <span className="text-[#F2B84B]">èrreman</span>
-                  </h1>
-                </div>
-                <div className="mt-1.5 flex items-center gap-2 border-t border-[#F2B84B]/25 pt-1">
-                  <p className="font-display text-xs leading-none font-semibold tracking-wide text-[#FDE047] italic sm:text-[13px]">
-                    bherka&apos; tor ngèteg pa sèlè&apos;
-                  </p>
-                </div>
-              </div>
-
+        <div className="pointer-events-none fixed inset-0 z-20 flex flex-col gap-2.5 p-3 sm:gap-3.5 sm:p-5 lg:gap-4 lg:p-6">
+          {/* Row 1: Dedicated Non-Overlapping Top Header Bar (always above canvas & character panel) */}
+          <header className="pointer-events-auto relative z-30 flex shrink-0 items-center justify-between gap-2 sm:gap-3">
+            {/* World-Class Game Title & Subtitle Crest: rem èrreman / bherka' tor ngèteg pa sèlè' */}
+            <div className="relative min-w-0 overflow-hidden rounded-2xl border border-[#F2B84B]/55 bg-[#0B182E]/95 px-3.5 py-2 text-white shadow-2xl ring-1 ring-black/40 sm:px-5 sm:py-2.5">
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundEngine.playUiClick();
-                    setShowHowToPlay(true);
-                  }}
-                  aria-label="Petunjuk Cara Bermain"
-                  title="Petunjuk Cara Bermain"
-                  className="flex h-11 items-center gap-1.5 rounded-xl bg-[#C83E2B] px-3.5 text-xs font-bold text-[#FEF08A] shadow-lg ring-1 ring-[#F2B84B]/50 transition-colors hover:bg-[#AE3220]"
-                >
-                  <HelpCircle className="h-4 w-4" />
-                  <span className="hidden sm:inline">Cara Main</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundEngine.playUiClick();
-                    setShowLeaderboard(true);
-                  }}
-                  aria-label="Buka Papan Peringkat"
-                  title="Papan Peringkat"
-                  className="flex h-11 items-center gap-1.5 rounded-xl bg-[#0B182E]/90 px-3.5 text-xs font-bold text-[#F2B84B] shadow-lg ring-1 ring-white/15 transition-colors hover:bg-[#142747]"
-                >
-                  <Trophy className="h-4 w-4" />
-                  <span className="hidden sm:inline">Peringkat</span>
-                </button>
-                {/* Icon-only Teacher Dashboard Button */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundEngine.playUiClick();
-                    setShowTeacher(true);
-                  }}
-                  aria-label="Dashboard Guru"
-                  title="Dashboard Guru"
-                  className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#0B182E]/90 text-white shadow-lg ring-1 ring-white/15 transition-colors hover:bg-[#142747]"
-                >
-                  <Lock className="h-4 w-4 text-[#F2B84B]" />
-                </button>
-                <button
-                  type="button"
-                  onClick={handleToggleMute}
-                  aria-label={muted ? 'Nyalakan suara' : 'Matikan suara'}
-                  title={muted ? 'Nyalakan suara' : 'Matikan suara'}
-                  className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#0B182E]/90 text-white shadow-lg ring-1 ring-white/15 transition-colors hover:bg-[#142747]"
-                >
-                  {muted ? (
-                    <VolumeX className="h-4 w-4 text-[#F87171]" />
-                  ) : (
-                    <Volume2 className="h-4 w-4 text-[#F2B84B]" />
-                  )}
-                </button>
+                <span className="inline-block h-2 w-2 shrink-0 rotate-45 bg-[#C83E2B] ring-1 ring-[#F2B84B]" />
+                <h1 className="truncate font-display text-xl leading-none font-bold tracking-tight text-[#FAF6EE] sm:text-2xl lg:text-3xl">
+                  rem <span className="text-[#F2B84B]">èrreman</span>
+                </h1>
               </div>
-            </header>
-
-            {/* Mobile & Tablet Auto-Displayed Active Class Room Code Banner */}
-            <AnimatePresence>
-              {publicActiveRoom && (
-                <PublicRoomCodeBanner
-                  room={publicActiveRoom}
-                  currentInputCode={roomCodeInput}
-                  variant="mobile"
-                  onApplyCode={(code) => setRoomCodeInput(normalizeRoomCode(code))}
-                  onOpenTeacherDashboard={() => setShowTeacher(true)}
-                />
-              )}
-            </AnimatePresence>
-          </div>
-
-          {/* Desktop / Projector Large Modern Active Class Room Code + 360 Hint */}
-          <div className="pointer-events-none hidden flex-col items-start gap-2.5 lg:flex">
-            <AnimatePresence>
-              {publicActiveRoom && (
-                <PublicRoomCodeBanner
-                  room={publicActiveRoom}
-                  currentInputCode={roomCodeInput}
-                  variant="desktop"
-                  onApplyCode={(code) => setRoomCodeInput(normalizeRoomCode(code))}
-                  onOpenTeacherDashboard={() => setShowTeacher(true)}
-                />
-              )}
-            </AnimatePresence>
-            <div className="ml-4 rounded-xl bg-[#0B182E]/84 px-3.5 py-2 text-xs font-semibold text-white/90 shadow-md ring-1 ring-white/15">
-              Geser karakter 360° · Penjaga:{' '}
-              <span className="text-[#F2B84B]">
-                {teacherSettings.botDifficulty === 'hard'
-                  ? 'Keenan (Level Sulit)'
-                  : 'Zaura (Level Sedang)'}
-              </span>
+              <div className="mt-1 flex items-center gap-2 border-t border-[#F2B84B]/25 pt-1">
+                <p className="truncate font-display text-[11px] leading-none font-semibold tracking-wide text-[#FDE047] italic sm:text-xs lg:text-[13px]">
+                  bherka&apos; tor ngèteg pa sèlè&apos;
+                </p>
+              </div>
             </div>
-          </div>
 
-          {/* Redesigned Easy-Fill Identity & Character Creator Card */}
-          <div className="pointer-events-auto mt-auto w-full self-end lg:fixed lg:top-20 lg:right-6 lg:bottom-6 lg:mt-0 lg:w-[435px]">
-            <form
-              onSubmit={handleStartSession}
-              className="flex max-h-[56dvh] flex-col overflow-hidden rounded-3xl bg-[#FAF6EE]/97 text-[#111827] shadow-2xl ring-1 ring-[#D99B26]/50 sm:max-h-[62dvh] lg:h-full lg:max-h-none"
-            >
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  setShowHowToPlay(true);
+                }}
+                aria-label="Petunjuk Cara Bermain"
+                title="Petunjuk Cara Bermain"
+                className="flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-[#C83E2B] px-3 text-xs font-bold whitespace-nowrap text-[#FEF08A] shadow-lg ring-1 ring-[#F2B84B]/50 transition-colors hover:bg-[#AE3220] sm:h-11 sm:px-3.5"
+              >
+                <HelpCircle className="h-4 w-4 shrink-0" />
+                <span className="hidden md:inline">Cara Main</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  setShowLeaderboard(true);
+                }}
+                aria-label="Buka Papan Peringkat"
+                title="Papan Peringkat"
+                className="flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-[#0B182E]/92 px-3 text-xs font-bold whitespace-nowrap text-[#F2B84B] shadow-lg ring-1 ring-white/15 transition-colors hover:bg-[#142747] sm:h-11 sm:px-3.5"
+              >
+                <Trophy className="h-4 w-4 shrink-0" />
+                <span className="hidden md:inline">Peringkat</span>
+              </button>
+              {/* Icon-only Teacher Dashboard Button */}
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  setShowTeacher(true);
+                }}
+                aria-label="Dashboard Guru"
+                title="Dashboard Guru"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0B182E]/92 text-white shadow-lg ring-1 ring-white/15 transition-colors hover:bg-[#142747] sm:h-11 sm:w-11"
+              >
+                <Lock className="h-4 w-4 text-[#F2B84B]" />
+              </button>
+              <button
+                type="button"
+                onClick={handleToggleMute}
+                aria-label={muted ? 'Nyalakan suara' : 'Matikan suara'}
+                title={muted ? 'Nyalakan suara' : 'Matikan suara'}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0B182E]/92 text-white shadow-lg ring-1 ring-white/15 transition-colors hover:bg-[#142747] sm:h-11 sm:w-11"
+              >
+                {muted ? (
+                  <VolumeX className="h-4 w-4 text-[#F87171]" />
+                ) : (
+                  <Volume2 className="h-4 w-4 text-[#F2B84B]" />
+                )}
+              </button>
+            </div>
+          </header>
+
+          {/* Row 2: Main Responsive Workspace strictly BELOW header (Zero overlap at any screen size) */}
+          <div className="pointer-events-none flex min-h-0 flex-1 flex-col justify-between gap-2.5 md:flex-row md:items-stretch md:justify-between md:gap-5 lg:gap-6">
+            {/* Left Zone: Open 3D Character Stage + Active Class Room Code Banner */}
+            <div className="pointer-events-none flex min-h-0 flex-1 flex-col justify-between md:justify-end">
+              {/* Portrait Mobile Auto-Displayed Active Class Room Code Banner */}
+              <AnimatePresence>
+                {publicActiveRoom && (
+                  <PublicRoomCodeBanner
+                    room={publicActiveRoom}
+                    currentInputCode={roomCodeInput}
+                    variant="mobile"
+                    onApplyCode={(code) => setRoomCodeInput(normalizeRoomCode(code))}
+                    onOpenTeacherDashboard={() => setShowTeacher(true)}
+                  />
+                )}
+              </AnimatePresence>
+
+              {/* Tablet, Desktop & Projector Large Modern Active Class Room Code + 360 Hint */}
+              <div className="pointer-events-none hidden flex-col items-start gap-2.5 md:flex">
+                <AnimatePresence>
+                  {publicActiveRoom && (
+                    <PublicRoomCodeBanner
+                      room={publicActiveRoom}
+                      currentInputCode={roomCodeInput}
+                      variant="desktop"
+                      onApplyCode={(code) => setRoomCodeInput(normalizeRoomCode(code))}
+                      onOpenTeacherDashboard={() => setShowTeacher(true)}
+                    />
+                  )}
+                </AnimatePresence>
+                <div className="rounded-xl bg-[#0B182E]/84 px-3.5 py-2 text-xs font-semibold text-white/90 shadow-md ring-1 ring-white/15">
+                  Geser karakter 360° · Penjaga:{' '}
+                  <span className="text-[#F2B84B]">
+                    {teacherSettings.botDifficulty === 'hard'
+                      ? 'Keenan (Level Sulit)'
+                      : 'Zaura (Level Sedang)'}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Right Zone: Easy-Fill Identity & Character Creator Card (strictly bounded inside Row 2) */}
+            <div className="pointer-events-auto flex min-h-0 w-full shrink-0 flex-col md:h-full md:w-[360px] lg:w-[410px] xl:w-[435px]">
+              <form
+                onSubmit={handleStartSession}
+                className="flex max-h-[54dvh] min-h-0 w-full flex-col overflow-hidden rounded-3xl bg-[#FAF6EE]/97 text-[#111827] shadow-2xl ring-1 ring-[#D99B26]/50 sm:max-h-[56dvh] md:h-full md:max-h-full"
+              >
               {/* Saved Session Resume Strip */}
               {savedSession && (
                 <div className="flex items-center justify-between gap-2 border-b border-[#D99B26]/30 bg-[#0B182E] px-4 py-2.5 text-white">
@@ -1779,7 +1783,8 @@ export function App() {
                   </span>
                 </button>
               </div>
-            </form>
+              </form>
+            </div>
           </div>
         </div>
       )}
@@ -1790,9 +1795,9 @@ export function App() {
       {(phase === 'playing' || phase === 'question') && session && (
         <>
           {/* Compact Top Gameplay HUD Bar */}
-          <header className="pointer-events-none fixed inset-x-0 top-0 z-30 flex items-center justify-between gap-2 p-2.5 sm:p-4">
+          <header className="pointer-events-none fixed inset-x-0 top-0 z-30 flex items-center justify-between gap-1.5 p-2.5 sm:gap-2 sm:p-4">
             {/* Left: Identity & Live Role/Status */}
-            <div className="pointer-events-auto flex min-w-0 items-center gap-2.5 rounded-2xl bg-[#0B182E]/92 px-3 py-2 text-white shadow-lg ring-1 ring-[#F2B84B]/35">
+            <div className="pointer-events-auto flex min-w-0 shrink items-center gap-2 rounded-2xl bg-[#0B182E]/92 px-2.5 py-1.5 text-white shadow-lg ring-1 ring-[#F2B84B]/35 sm:gap-2.5 sm:px-3 sm:py-2">
               <div
                 className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
                   localParticipantStatus === 'spectating'
@@ -1815,47 +1820,47 @@ export function App() {
                     · {session.className}
                   </span>
                 </div>
-                <p className="truncate text-[11px] font-semibold text-[#F2B84B]">
+                <p className="truncate text-[10px] font-semibold text-[#F2B84B] sm:text-[11px]">
                   {statusLabel}
                 </p>
               </div>
             </div>
 
             {/* Center: Live Poin, PAL, Bot Level & Online Count */}
-            <div className="pointer-events-auto flex items-center gap-2 rounded-2xl bg-[#0B182E]/92 px-3 py-2 text-xs font-bold text-white shadow-lg ring-1 ring-white/15 sm:gap-3 sm:px-4">
-              <span className="flex items-center gap-1 text-[#F2B84B] tabular-nums">
-                <Trophy className="h-3.5 w-3.5" />
+            <div className="pointer-events-auto flex shrink-0 items-center gap-1.5 rounded-2xl bg-[#0B182E]/92 px-2.5 py-2 text-xs font-bold text-white shadow-lg ring-1 ring-white/15 sm:gap-3 sm:px-4">
+              <span className="flex items-center gap-1 whitespace-nowrap text-[#F2B84B] tabular-nums">
+                <Trophy className="h-3.5 w-3.5 shrink-0" />
                 {gamePoints} pt
               </span>
               <span className="hidden text-white/30 sm:inline">·</span>
-              <span className="hidden items-center gap-1 text-[#34D399] tabular-nums sm:flex">
-                <Trees className="h-3.5 w-3.5" />
+              <span className="hidden items-center gap-1 whitespace-nowrap text-[#34D399] tabular-nums sm:flex">
+                <Trees className="h-3.5 w-3.5 shrink-0" />
                 {palCount} PAL
               </span>
-              <span className="text-white/30">·</span>
+              <span className="hidden text-white/30 md:inline">·</span>
               <span
-                className={`flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                className={`hidden items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap uppercase md:flex ${
                   round.botDifficulty === 'hard'
                     ? 'bg-[#C83E2B] text-[#FEF08A]'
                     : 'bg-[#1E3A68] text-[#F2B84B]'
                 }`}
               >
-                <ShieldAlert className="h-3 w-3" />
+                <ShieldAlert className="h-3 w-3 shrink-0" />
                 {round.seekerName || 'Keenan'} · {round.botDifficulty === 'hard' ? 'Sulit' : 'Sedang'}
               </span>
             </div>
 
             {/* Right: 2 Mode View Toggle (Sedang/Jauh) & Utility Icons */}
-            <div className="pointer-events-auto flex items-center gap-1.5">
+            <div className="pointer-events-auto flex shrink-0 items-center gap-1 sm:gap-1.5">
               <button
                 type="button"
                 onClick={handleToggleCameraMode}
                 aria-label="Ubah Mode View Kamera (Sedang / Jauh)"
                 title={`Mode View: ${cameraMode === 'far' ? 'Jauh' : 'Sedang'}`}
-                className="flex h-10 items-center gap-1.5 rounded-xl bg-[#0B182E]/92 px-2.5 text-xs font-bold text-white shadow-lg ring-1 ring-[#F2B84B]/40 hover:bg-[#142747]"
+                className="flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-[#0B182E]/92 px-2.5 text-xs font-bold whitespace-nowrap text-white shadow-lg ring-1 ring-[#F2B84B]/40 hover:bg-[#142747]"
               >
-                <Camera className="h-4 w-4 text-[#F2B84B]" />
-                <span className="hidden sm:inline">
+                <Camera className="h-4 w-4 shrink-0 text-[#F2B84B]" />
+                <span className="hidden lg:inline">
                   View: {cameraMode === 'far' ? 'Jauh' : 'Sedang'}
                 </span>
               </button>
@@ -1866,7 +1871,7 @@ export function App() {
                   setShowLeaderboard(true);
                 }}
                 aria-label="Papan Peringkat"
-                className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#0B182E]/92 text-[#F2B84B] shadow-lg ring-1 ring-white/15 hover:bg-[#142747]"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0B182E]/92 text-[#F2B84B] shadow-lg ring-1 ring-white/15 hover:bg-[#142747]"
               >
                 <Trophy className="h-4 w-4" />
               </button>
@@ -1874,7 +1879,7 @@ export function App() {
                 type="button"
                 onClick={handleToggleMute}
                 aria-label={muted ? 'Nyalakan suara' : 'Matikan suara'}
-                className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#0B182E]/92 text-white shadow-lg ring-1 ring-white/15 hover:bg-[#142747]"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0B182E]/92 text-white shadow-lg ring-1 ring-white/15 hover:bg-[#142747]"
               >
                 {muted ? (
                   <VolumeX className="h-4 w-4 text-[#F87171]" />
@@ -1889,7 +1894,7 @@ export function App() {
                   setPaused(true);
                 }}
                 aria-label="Menu Jeda"
-                className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#0B182E]/92 text-white shadow-lg ring-1 ring-white/15 hover:bg-[#142747]"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0B182E]/92 text-white shadow-lg ring-1 ring-white/15 hover:bg-[#142747]"
               >
                 <Pause className="h-4 w-4" />
               </button>
@@ -1898,7 +1903,7 @@ export function App() {
 
           {/* Active Players Strip (PeerJS Room or Shared Server) */}
           {phase === 'playing' && (activeRoomCode || round.shuffledPlayerNames.length >= 1) && (
-            <div className="pointer-events-none fixed top-15 left-3 z-25 hidden max-w-xs rounded-xl border border-[#F2B84B]/40 bg-[#0B182E]/88 px-3 py-1.5 text-[11px] text-white shadow-md lg:block">
+            <div className="pointer-events-none fixed top-18 left-3 z-25 hidden max-w-xs rounded-xl border border-[#F2B84B]/40 bg-[#0B182E]/88 px-3 py-1.5 text-[11px] text-white shadow-md lg:block">
               <div className="flex items-center gap-1.5 font-bold text-[#F2B84B]">
                 <Users className="h-3.5 w-3.5" />
                 <span>
@@ -1919,7 +1924,7 @@ export function App() {
                 initial={{ y: -16, opacity: 0 }}
                 animate={{ y: 0, opacity: 1 }}
                 exit={{ y: -16, opacity: 0 }}
-                className="pointer-events-none fixed inset-x-0 top-15 z-25 mx-auto flex max-w-lg justify-center px-4 sm:top-18"
+                className="pointer-events-none fixed inset-x-0 top-16 z-25 mx-auto flex max-w-lg justify-center px-4 sm:top-20"
               >
                 <div className="rounded-xl border border-[#F2B84B]/55 bg-[#0B182E]/94 px-4 py-2 text-center text-xs font-semibold text-[#FAF6EE] shadow-lg">
                   {eventBanner}
