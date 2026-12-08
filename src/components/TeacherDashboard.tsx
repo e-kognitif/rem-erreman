@@ -651,7 +651,7 @@ export function TeacherDashboard({
                         : 'Host Room P2P (PeerJS)'}
                   </span>
                   <span className="text-xs text-white/70">
-                    Semua nilai tersimpan otomatis di browser ini
+                    1 Kode aktif untuk semua kelas &amp; perangkat · Tanpa batas waktu
                   </span>
                 </div>
 
@@ -716,7 +716,7 @@ export function TeacherDashboard({
                   </div>
                 ) : (
                   <p className="mt-2 text-xs leading-relaxed text-white/80 sm:text-sm">
-                    Aktifkan perangkat ini sebagai <strong>Host Room</strong> agar hingga 50 siswa dapat bermain bersama langsung di GitHub Pages menggunakan Kode Room tanpa server tambahan.
+                    Aktifkan <strong>1 Kode Room</strong> untuk semua kelas (Kelas 1–6 / semua rombel) dan semua perangkat secara real-time tanpa batas waktu. Kode akan langsung tampil &amp; terisi otomatis di halaman depan siswa.
                   </p>
                 )}
 
@@ -764,17 +764,17 @@ export function TeacherDashboard({
               {showGuide && (
                 <ol className="mt-2.5 grid grid-cols-1 gap-2 text-xs leading-relaxed text-white/82 sm:grid-cols-2 lg:grid-cols-4">
                   <li className="rounded-xl bg-white/6 p-2.5">
-                    <strong className="text-[#FDE047]">1. Buka Room:</strong> Klik{' '}
-                    <strong>Buka Room Kelas</strong> agar Kode Room 5 huruf langsung tampil otomatis di halaman depan publik.
+                    <strong className="text-[#FDE047]">1. Buka 1 Room Semua Kelas:</strong> Klik{' '}
+                    <strong>Buka Room Kelas</strong> — 1 kode aktif real-time untuk semua kelas &amp; semua perangkat tanpa batas waktu.
                   </li>
                   <li className="rounded-xl bg-white/6 p-2.5">
-                    <strong className="text-[#FDE047]">2. Siswa Masuk:</strong> Siswa tinggal ketuk <strong>Pakai Kode</strong> di halaman depan atau masukkan kode besar yang tampil di layar.
+                    <strong className="text-[#FDE047]">2. Terisi Otomatis di Siswa:</strong> Kode tampil rapi di halaman depan dan otomatis masuk ke kolom <strong>Kode Room Guru</strong> siswa.
                   </li>
                   <li className="rounded-xl bg-white/6 p-2.5">
-                    <strong className="text-[#FDE047]">3. Biarkan Tab Terbuka:</strong> Selama permainan berjalan, jaga tab browser Guru tetap terbuka sebagai Host.
+                    <strong className="text-[#FDE047]">3. Aktif Terus Tanpa Batas:</strong> Selama room belum ditutup, tab Guru otomatis menjaga koneksi &amp; memulihkan room jika dimuat ulang.
                   </li>
                   <li className="rounded-xl bg-white/6 p-2.5">
-                    <strong className="text-[#FDE047]">4. Unduh Rekap Nilai:</strong> Nilai tersimpan otomatis di browser ini. Klik <strong>XLS</strong> atau <strong>CSV</strong> di kanan atas kapan saja.
+                    <strong className="text-[#FDE047]">4. Unduh Rekap Nilai:</strong> Nilai semua kelas tersimpan lokal otomatis. Klik <strong>XLS</strong> atau <strong>CSV</strong> di kanan atas kapan saja.
                   </li>
                 </ol>
               )}

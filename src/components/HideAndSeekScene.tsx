@@ -741,8 +741,8 @@ export function HideAndSeekScene({
           tmpDesiredCamPos.set(1.36, 1.98, 8.5 + 7.15);
           tmpCamTarget.set(1.36, 1.48, 8.5);
         } else {
-          tmpDesiredCamPos.set(0, 1.95, 8.5 + 8.65);
-          tmpCamTarget.set(0, 0.22, 8.5);
+          tmpDesiredCamPos.set(0, 2.05, 8.5 + 9.6);
+          tmpCamTarget.set(0, 0.28, 8.5);
         }
         camera.position.lerp(tmpDesiredCamPos, 1 - Math.exp(-5.5 * dt));
         camera.lookAt(tmpCamTarget);

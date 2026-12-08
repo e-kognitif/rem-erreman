@@ -21,12 +21,12 @@ import { staticFallbackEngine } from './staticFallbackEngine';
 const PEER_PREFIX = 'rem-erreman-room-';
 const BEACON_PREFIX = 'rem-erreman-beacon-';
 const HOST_ROOM_STORAGE_KEY = 'rem_erreman_host_room_code_v1';
+const HOST_ROOM_ACTIVE_KEY = 'rem_erreman_host_active_v1';
 const PUBLIC_ROOM_STORAGE_KEY = 'rem_erreman_public_room_v1';
 const PUBLIC_ROOM_CHANNEL = 'rem_erreman_public_room_v1';
 const STUDENT_LB_CACHE_KEY = 'rem_erreman_student_lb_cache_v1';
 const ROOM_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-const SAME_BROWSER_TTL_MS = 35_000;
-const MAX_BEACON_WATCHERS = 60;
+const MAX_BEACON_WATCHERS = 150;
 
 const PEER_ICE_CONFIG: RTCConfiguration = {
   iceServers: [
@@ -270,18 +270,20 @@ class PeerMultiplayerManager {
   private watcherPeer: Peer | null = null;
   private watcherConn: DataConnection | null = null;
   private watcherRetryTimer: number | null = null;
-  private watcherRetryDelayMs = 3500;
+  private watcherRetryDelayMs = 3000;
   private storageListenerBound: ((e: StorageEvent) => void) | null = null;
   private visibilityListenerBound: (() => void) | null = null;
+  private onlineListenerBound: (() => void) | null = null;
+
+  // Persistent no-timeout host keep-alive state
+  private hostKeepAliveTimer: number | null = null;
+  private hostOnlineListenerBound: (() => void) | null = null;
+  private hostShouldStayOpen = false;
+  private autoRestoreAttempted = false;
 
   constructor() {
     if (typeof window !== 'undefined') {
       this.sameBrowserRoom = this.readFreshSameBrowserRoom();
-      window.addEventListener('pagehide', () => {
-        if (this.isHostRunning()) {
-          this.writeSameBrowserRoom(false, null, 0);
-        }
-      });
     }
   }
 
@@ -374,13 +376,30 @@ class PeerMultiplayerManager {
     staticFallbackEngine.subscribe(this.hostEngineSub);
   }
 
+  public autoRestoreHostIfActive(): void {
+    if (typeof window === 'undefined' || this.autoRestoreAttempted) return;
+    this.autoRestoreAttempted = true;
+    try {
+      const wasActive = window.localStorage.getItem(HOST_ROOM_ACTIVE_KEY) === '1';
+      const savedCode = getSavedHostRoomCode();
+      if (wasActive && savedCode && !this.isHostRunning() && this.hostStatus.state === 'idle') {
+        void this.startHost(savedCode).catch(() => {
+          // Retry silently on network recovery if initial startup attempt failed
+        });
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+  }
+
   public async startHost(requestedCode?: string): Promise<string> {
-    this.stopHost();
+    this.stopHost(false);
     const isCustom = Boolean(requestedCode && normalizeRoomCode(requestedCode).length >= 4);
     const code = isCustom
       ? normalizeRoomCode(requestedCode!)
       : getSavedHostRoomCode() || generateRoomCode(5);
 
+    this.hostShouldStayOpen = true;
     this.updateHostStatus({
       state: 'starting',
       roomCode: code,
@@ -424,9 +443,11 @@ class PeerMultiplayerManager {
         window.clearTimeout(timeout);
         try {
           window.localStorage.setItem(HOST_ROOM_STORAGE_KEY, code);
+          window.localStorage.setItem(HOST_ROOM_ACTIVE_KEY, '1');
         } catch {
           // Ignore
         }
+        this.hostShouldStayOpen = true;
         this.ensureHostEngineSubscription();
         this.updateHostStatus({
           state: 'open',
@@ -434,6 +455,7 @@ class PeerMultiplayerManager {
           error: null,
         });
         this.startPublicBeacon();
+        this.startHostKeepAlive();
         resolve(code);
       });
 
@@ -621,7 +643,68 @@ class PeerMultiplayerManager {
     }
   }
 
-  public stopHost(): void {
+  private startHostKeepAlive(): void {
+    if (typeof window === 'undefined') return;
+    this.stopHostKeepAlive();
+
+    const ensureAlive = () => {
+      if (!this.hostShouldStayOpen) return;
+      if (this.hostPeer && !this.hostPeer.destroyed) {
+        if (this.hostPeer.disconnected) {
+          try {
+            this.hostPeer.reconnect();
+          } catch {
+            // Ignore reconnect errors
+          }
+        }
+      } else if (this.hostStatus.roomCode) {
+        void this.openHostPeer(this.hostStatus.roomCode, false, 0).catch(() => {});
+      }
+
+      if (this.isHostRunning()) {
+        if (this.beaconPeer && !this.beaconPeer.destroyed) {
+          if (this.beaconPeer.disconnected) {
+            try {
+              this.beaconPeer.reconnect();
+            } catch {
+              // Ignore
+            }
+          }
+        } else {
+          this.startPublicBeacon(0);
+        }
+      }
+    };
+
+    this.hostKeepAliveTimer = window.setInterval(ensureAlive, 18_000);
+    this.hostOnlineListenerBound = ensureAlive;
+    window.addEventListener('online', ensureAlive);
+    document.addEventListener('visibilitychange', ensureAlive);
+  }
+
+  private stopHostKeepAlive(): void {
+    if (this.hostKeepAliveTimer !== null) {
+      window.clearInterval(this.hostKeepAliveTimer);
+      this.hostKeepAliveTimer = null;
+    }
+    if (this.hostOnlineListenerBound && typeof window !== 'undefined') {
+      window.removeEventListener('online', this.hostOnlineListenerBound);
+      document.removeEventListener('visibilitychange', this.hostOnlineListenerBound);
+      this.hostOnlineListenerBound = null;
+    }
+  }
+
+  public stopHost(explicitClose = true): void {
+    if (explicitClose) {
+      this.hostShouldStayOpen = false;
+      try {
+        window.localStorage.removeItem(HOST_ROOM_ACTIVE_KEY);
+      } catch {
+        // Ignore
+      }
+    }
+    this.stopHostKeepAlive();
+
     for (const slot of this.hostConnections.values()) {
       try {
         slot.conn.close();
@@ -969,10 +1052,7 @@ class PeerMultiplayerManager {
         updatedAt: Date.now(),
       };
     }
-    if (
-      this.sameBrowserRoom &&
-      Date.now() - this.sameBrowserRoom.updatedAt <= SAME_BROWSER_TTL_MS
-    ) {
+    if (this.sameBrowserRoom) {
       return { ...this.sameBrowserRoom };
     }
     if (this.beaconDiscoveredRoom) {
@@ -1047,15 +1127,13 @@ class PeerMultiplayerManager {
       if (
         parsed.active &&
         typeof parsed.roomCode === 'string' &&
-        parsed.roomCode.length >= 4 &&
-        typeof parsed.updatedAt === 'number' &&
-        Date.now() - parsed.updatedAt <= SAME_BROWSER_TTL_MS
+        parsed.roomCode.length >= 4
       ) {
         return {
           roomCode: normalizeRoomCode(parsed.roomCode),
           connectedPeers: Number(parsed.connectedPeers) || 0,
           source: 'same-browser',
-          updatedAt: parsed.updatedAt,
+          updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
         };
       }
     } catch {
@@ -1307,6 +1385,16 @@ class PeerMultiplayerManager {
       document.addEventListener('visibilitychange', this.visibilityListenerBound);
     }
 
+    if (!this.onlineListenerBound) {
+      this.onlineListenerBound = () => {
+        if (this.isWatchingPublicRoom && !this.isHostRunning()) {
+          this.watcherRetryDelayMs = 2000;
+          this.attemptConnectBeacon();
+        }
+      };
+      window.addEventListener('online', this.onlineListenerBound);
+    }
+
     // Start cross-device PeerJS beacon watch (skipped if this tab is already host)
     if (!this.isHostRunning()) {
       this.attemptConnectBeacon();
@@ -1326,6 +1414,10 @@ class PeerMultiplayerManager {
     if (this.visibilityListenerBound && typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.visibilityListenerBound);
       this.visibilityListenerBound = null;
+    }
+    if (this.onlineListenerBound && typeof window !== 'undefined') {
+      window.removeEventListener('online', this.onlineListenerBound);
+      this.onlineListenerBound = null;
     }
     this.teardownWatcherPeer();
   }
@@ -1353,7 +1445,7 @@ class PeerMultiplayerManager {
     if (!this.isWatchingPublicRoom || this.isHostRunning()) return;
     if (this.watcherRetryTimer !== null) return;
     const delay = this.watcherRetryDelayMs;
-    this.watcherRetryDelayMs = Math.min(10_000, Math.round(this.watcherRetryDelayMs * 1.35));
+    this.watcherRetryDelayMs = Math.min(6_500, Math.round(this.watcherRetryDelayMs * 1.25));
     this.watcherRetryTimer = window.setTimeout(() => {
       this.watcherRetryTimer = null;
       if (!this.isWatchingPublicRoom || this.isHostRunning()) return;

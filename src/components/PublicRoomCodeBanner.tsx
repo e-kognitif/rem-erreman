@@ -32,7 +32,6 @@ export function PublicRoomCodeBanner({
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
-      // Fallback: apply code directly if clipboard permission denied
       onApplyCode(room.roomCode);
     }
   };
@@ -42,57 +41,51 @@ export function PublicRoomCodeBanner({
     onApplyCode(room.roomCode);
   };
 
+  // Compact single-row mobile strip strictly above the 3D character canvas (never covers avatar)
   if (variant === 'mobile') {
     return (
       <motion.div
-        initial={{ opacity: 0, y: -8 }}
+        initial={{ opacity: 0, y: -6 }}
         animate={{ opacity: 1, y: 0 }}
-        exit={{ opacity: 0, y: -8 }}
-        transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-        className="pointer-events-auto flex items-center justify-between gap-2.5 rounded-2xl border border-[#F2B84B]/55 bg-[#0B182E]/95 px-3 py-2 text-white shadow-xl ring-1 ring-black/40 backdrop-blur-md sm:gap-3 sm:px-3.5 sm:py-2.5 md:hidden"
+        exit={{ opacity: 0, y: -6 }}
+        transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+        className="pointer-events-auto flex items-center justify-between gap-2 rounded-xl border border-[#F2B84B]/55 bg-[#0B182E]/95 px-2.5 py-1.5 text-white shadow-lg ring-1 ring-black/40 backdrop-blur-md md:hidden"
         aria-live="polite"
       >
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-white/80">
-            <Radio className="h-3.5 w-3.5 shrink-0 text-[#34D399]" />
-            <span className="truncate">Kode Room Aktif</span>
-            {room.source !== 'url' && (
-              <>
-                <span aria-hidden="true" className="text-white/40">
-                  ·
-                </span>
-                <span className="shrink-0 tabular-nums text-[#F2B84B]">
-                  {room.connectedPeers} siswa
-                </span>
-              </>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={isLocalHost ? handleCopy : handleApply}
-            aria-label={`Kode Room Kelas ${room.roomCode}`}
-            className="mt-1.5 flex items-center gap-1.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F2B84B]"
-          >
+        <button
+          type="button"
+          onClick={isLocalHost ? handleCopy : handleApply}
+          aria-label={`Kode Room Kelas Aktif ${room.roomCode}`}
+          className="flex min-w-0 items-center gap-1.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F2B84B]"
+        >
+          <Radio className="h-3.5 w-3.5 shrink-0 text-[#34D399]" />
+          <span className="shrink-0 text-[10px] font-bold text-white/75">Room</span>
+          <span className="flex items-center gap-1">
             {chars.map((ch, idx) => (
               <span
                 key={`${ch}-${idx}`}
-                className="flex h-10 min-w-[34px] items-center justify-center rounded-lg border border-[#F2B84B]/35 bg-[#132645] font-mono text-2xl leading-none font-bold text-[#FDE047] tabular-nums shadow-inner sm:h-11 sm:min-w-[40px] sm:text-3xl"
+                className="flex h-6 min-w-[22px] items-center justify-center rounded-md border border-[#F2B84B]/35 bg-[#132645] font-mono text-sm leading-none font-bold text-[#FDE047] tabular-nums"
               >
                 {ch}
               </span>
             ))}
-          </button>
-        </div>
+          </span>
+          {room.source !== 'url' && (
+            <span className="hidden shrink-0 text-[10px] font-semibold text-white/65 tabular-nums sm:inline">
+              · {room.connectedPeers} siswa
+            </span>
+          )}
+        </button>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1">
           {isLocalHost ? (
             <>
               <button
                 type="button"
                 onClick={handleCopy}
-                className="flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#F2B84B] px-3 text-xs font-bold whitespace-nowrap text-[#0B182E] transition-colors hover:bg-[#E5A935]"
+                className="flex h-7 items-center gap-1 rounded-lg bg-[#F2B84B] px-2.5 text-[11px] font-bold whitespace-nowrap text-[#0B182E] transition-colors hover:bg-[#E5A935]"
               >
-                {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                 <span>{copied ? 'Disalin' : 'Salin'}</span>
               </button>
               <button
@@ -103,16 +96,16 @@ export function PublicRoomCodeBanner({
                 }}
                 aria-label="Buka Dashboard Guru"
                 title="Buka Dashboard Guru"
-                className="flex h-[42px] w-[42px] items-center justify-center rounded-xl border border-white/15 bg-white/10 text-[#F2B84B] transition-colors hover:bg-white/20"
+                className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/15 bg-white/10 text-[#F2B84B] transition-colors hover:bg-white/20"
               >
-                <Lock className="h-4 w-4" />
+                <Lock className="h-3.5 w-3.5" />
               </button>
             </>
           ) : (
             <button
               type="button"
               onClick={handleApply}
-              className={`flex min-h-[42px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-bold whitespace-nowrap transition-colors ${
+              className={`flex h-7 items-center gap-1 rounded-lg px-2.5 text-[11px] font-bold whitespace-nowrap transition-colors ${
                 isApplied
                   ? 'bg-[#0D8A5F] text-white'
                   : 'bg-[#F2B84B] text-[#0B182E] hover:bg-[#E5A935]'
@@ -120,12 +113,12 @@ export function PublicRoomCodeBanner({
             >
               {isApplied ? (
                 <>
-                  <Check className="h-4 w-4" />
-                  <span>Terisi</span>
+                  <Check className="h-3.5 w-3.5" />
+                  <span>Otomatis</span>
                 </>
               ) : (
                 <>
-                  <Sparkles className="h-3.5 w-3.5" />
+                  <Sparkles className="h-3 w-3" />
                   <span>Pakai</span>
                 </>
               )}
@@ -147,21 +140,23 @@ export function PublicRoomCodeBanner({
       className="pointer-events-auto w-fit max-w-full rounded-2xl border border-[#F2B84B]/55 bg-[#0B182E]/95 p-3.5 text-white shadow-2xl ring-1 ring-black/40 backdrop-blur-md lg:p-4 xl:p-5"
     >
       {/* Clean unboxed metadata row */}
-      <div className="flex items-center justify-between gap-3 text-xs font-semibold text-white/80">
-        <div className="flex items-center gap-2">
-          <Radio className="h-4 w-4 shrink-0 text-[#34D399]" />
-          <span>Kode Room Kelas Aktif</span>
-          {room.source !== 'url' && (
-            <>
-              <span aria-hidden="true" className="text-white/35">
-                ·
-              </span>
-              <span className="tabular-nums text-[#F2B84B]">
-                {room.connectedPeers} siswa
-              </span>
-            </>
-          )}
-        </div>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-semibold text-white/80">
+        <Radio className="h-4 w-4 shrink-0 text-[#34D399]" />
+        <span>Kode Room Aktif</span>
+        <span aria-hidden="true" className="text-white/35">
+          ·
+        </span>
+        <span className="text-[#FAF6EE]/90">Semua Kelas</span>
+        {room.source !== 'url' && (
+          <>
+            <span aria-hidden="true" className="text-white/35">
+              ·
+            </span>
+            <span className="tabular-nums text-[#F2B84B]">
+              {room.connectedPeers} siswa
+            </span>
+          </>
+        )}
       </div>
 
       {/* Large, Modern Character Tile Readout */}
@@ -185,10 +180,10 @@ export function PublicRoomCodeBanner({
       <div className="mt-3.5 flex items-center justify-between gap-3 border-t border-white/10 pt-3">
         <p className="text-xs text-white/75">
           {isLocalHost
-            ? 'Tampil otomatis di halaman depan siswa'
+            ? 'Aktif real-time semua kelas · tanpa batas waktu'
             : isApplied
-              ? 'Kode sudah masuk di kolom Kode Room Guru'
-              : 'Masukkan kode ini untuk main bersama kelas'}
+              ? 'Kode sudah terisi otomatis · siap masuk kelas'
+              : '1 kode untuk semua kelas · klik Pakai Kode'}
         </p>
 
         <div className="flex shrink-0 items-center gap-2">
@@ -228,7 +223,7 @@ export function PublicRoomCodeBanner({
                 {isApplied ? (
                   <>
                     <Check className="h-4 w-4" />
-                    <span>Kode Terisi</span>
+                    <span>Terisi Otomatis</span>
                   </>
                 ) : (
                   <>
