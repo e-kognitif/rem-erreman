@@ -17,8 +17,48 @@ import type {
   TeacherSettings,
   WorldDoorState,
 } from '../shared/types';
+import { staticFallbackEngine } from './staticFallbackEngine';
+
+const RAW_API_BASE =
+  (typeof import.meta !== 'undefined' &&
+    typeof import.meta.env?.VITE_API_BASE_URL === 'string' &&
+    import.meta.env.VITE_API_BASE_URL.trim()) ||
+  '';
+
+const API_BASE = RAW_API_BASE.replace(/\/+$/, '');
+
+function isKnownStaticHost(): boolean {
+  if (API_BASE.length > 0) return false;
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  return (
+    host.endsWith('.github.io') ||
+    host === 'github.io' ||
+    window.location.protocol === 'file:'
+  );
+}
+
+let forceStaticMode = isKnownStaticHost();
+
+function apiUrl(path: string): string {
+  return `${API_BASE}${path}`;
+}
+
+function isStaticFallbackError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const status = (err as { status?: number }).status;
+  return status === 404 || status === 405 || status === 501 || status === 0;
+}
 
 async function parseJson<T>(res: Response): Promise<T> {
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    const err = new Error('Endpoint API tidak tersedia pada host statis.') as Error & {
+      status?: number;
+    };
+    err.status = res.status || 404;
+    throw err;
+  }
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
   if (!res.ok) {
     const err = new Error(
@@ -30,31 +70,62 @@ async function parseJson<T>(res: Response): Promise<T> {
   return data;
 }
 
+async function withServerOrStatic<T>(
+  serverFn: () => Promise<T>,
+  staticFn: () => T | Promise<T>,
+): Promise<T> {
+  if (forceStaticMode) {
+    return staticFn();
+  }
+  try {
+    return await serverFn();
+  } catch (err) {
+    if (isStaticFallbackError(err)) {
+      forceStaticMode = true;
+      return staticFn();
+    }
+    throw err;
+  }
+}
+
 export async function apiStartSession(
   studentName: string,
   className: ClassRoom,
   avatar: AvatarConfig,
 ): Promise<StartSessionResponse> {
-  const res = await fetch('/api/sessions/start', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ studentName, className, avatar }),
-  });
-  return parseJson<StartSessionResponse>(res);
+  return withServerOrStatic(
+    async () => {
+      const res = await fetch(apiUrl('/api/sessions/start'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ studentName, className, avatar }),
+      });
+      return parseJson<StartSessionResponse>(res);
+    },
+    () => staticFallbackEngine.startSession(studentName, className, avatar),
+  );
 }
 
 export async function apiResumeSession(
   sessionId: string,
   sessionToken: string,
 ): Promise<ResumeSessionResponse> {
-  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/resume`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Session-Token': sessionToken,
+  return withServerOrStatic(
+    async () => {
+      const res = await fetch(
+        apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/resume`),
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Session-Token': sessionToken,
+          },
+        },
+      );
+      return parseJson<ResumeSessionResponse>(res);
     },
-  });
-  return parseJson<ResumeSessionResponse>(res);
+    () => staticFallbackEngine.resumeSession(sessionId),
+  );
 }
 
 export async function apiSubmitAnswer(
@@ -62,15 +133,23 @@ export async function apiSubmitAnswer(
   sessionToken: string,
   payload: SubmitAnswerRequest,
 ): Promise<SubmitAnswerResponse> {
-  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/answer`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Session-Token': sessionToken,
+  return withServerOrStatic(
+    async () => {
+      const res = await fetch(
+        apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/answer`),
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Session-Token': sessionToken,
+          },
+          body: JSON.stringify(payload),
+        },
+      );
+      return parseJson<SubmitAnswerResponse>(res);
     },
-    body: JSON.stringify(payload),
-  });
-  return parseJson<SubmitAnswerResponse>(res);
+    () => staticFallbackEngine.submitAnswer(sessionId, payload),
+  );
 }
 
 export async function apiRespawnSession(
@@ -85,14 +164,22 @@ export async function apiRespawnSession(
   players: RemotePlayerState[];
   round: RoundStateSnapshot;
 }> {
-  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/respawn`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Session-Token': sessionToken,
+  return withServerOrStatic(
+    async () => {
+      const res = await fetch(
+        apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/respawn`),
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Session-Token': sessionToken,
+          },
+        },
+      );
+      return parseJson(res);
     },
-  });
-  return parseJson(res);
+    () => staticFallbackEngine.respawnSession(sessionId),
+  );
 }
 
 export async function apiFinishSession(
@@ -106,14 +193,22 @@ export async function apiFinishSession(
   answeredCount: number;
   rank: number;
 }> {
-  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/finish`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Session-Token': sessionToken,
+  return withServerOrStatic(
+    async () => {
+      const res = await fetch(
+        apiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/finish`),
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Session-Token': sessionToken,
+          },
+        },
+      );
+      return parseJson(res);
     },
-  });
-  return parseJson(res);
+    () => staticFallbackEngine.finishSession(sessionId),
+  );
 }
 
 export async function apiGetLeaderboard(): Promise<{
@@ -121,8 +216,13 @@ export async function apiGetLeaderboard(): Promise<{
   totalQuestions: number;
   updatedAt: string;
 }> {
-  const res = await fetch('/api/leaderboard');
-  return parseJson(res);
+  return withServerOrStatic(
+    async () => {
+      const res = await fetch(apiUrl('/api/leaderboard'));
+      return parseJson(res);
+    },
+    () => staticFallbackEngine.getLeaderboard(),
+  );
 }
 
 export async function apiGetWorldState(): Promise<{
@@ -131,65 +231,98 @@ export async function apiGetWorldState(): Promise<{
   round: RoundStateSnapshot;
   settings: TeacherSettings;
 }> {
-  const res = await fetch('/api/world/state');
-  return parseJson(res);
+  return withServerOrStatic(
+    async () => {
+      const res = await fetch(apiUrl('/api/world/state'));
+      return parseJson(res);
+    },
+    () => staticFallbackEngine.getWorldState(),
+  );
 }
 
 export async function apiTeacherLogin(
   passcode: string,
 ): Promise<{ token: string; dashboard: TeacherDashboardPayload }> {
-  const res = await fetch('/api/teacher/login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ passcode }),
-  });
-  return parseJson(res);
+  return withServerOrStatic(
+    async () => {
+      const res = await fetch(apiUrl('/api/teacher/login'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode }),
+      });
+      return parseJson(res);
+    },
+    () => staticFallbackEngine.teacherLogin(passcode),
+  );
 }
 
 export async function apiTeacherUpdateSettings(
   token: string,
   settings: Partial<TeacherSettings>,
 ): Promise<{ settings: TeacherSettings; dashboard: TeacherDashboardPayload }> {
-  const res = await fetch('/api/teacher/settings', {
-    method: 'PATCH',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
+  return withServerOrStatic(
+    async () => {
+      const res = await fetch(apiUrl('/api/teacher/settings'), {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(settings),
+      });
+      return parseJson(res);
     },
-    body: JSON.stringify(settings),
-  });
-  return parseJson(res);
+    () => staticFallbackEngine.teacherUpdateSettings(settings),
+  );
 }
 
 export async function apiTeacherStartNewRound(
   token: string,
 ): Promise<{ ok: boolean; round: RoundStateSnapshot; dashboard: TeacherDashboardPayload }> {
-  const res = await fetch('/api/teacher/new-round', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  return parseJson(res);
+  return withServerOrStatic(
+    async () => {
+      const res = await fetch(apiUrl('/api/teacher/new-round'), {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      return parseJson(res);
+    },
+    () => staticFallbackEngine.teacherNewRound(),
+  );
 }
 
 export async function apiTeacherDeleteSession(
   token: string,
   sessionId: string,
 ): Promise<{ deleted: boolean; dashboard: TeacherDashboardPayload }> {
-  const res = await fetch(`/api/teacher/sessions/${encodeURIComponent(sessionId)}`, {
-    method: 'DELETE',
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  return parseJson(res);
+  return withServerOrStatic(
+    async () => {
+      const res = await fetch(
+        apiUrl(`/api/teacher/sessions/${encodeURIComponent(sessionId)}`),
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+      return parseJson(res);
+    },
+    () => staticFallbackEngine.teacherDeleteSession(sessionId),
+  );
 }
 
 export async function apiTeacherResetAll(
   token: string,
 ): Promise<{ ok: boolean; dashboard: TeacherDashboardPayload }> {
-  const res = await fetch('/api/teacher/reset', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  return parseJson(res);
+  return withServerOrStatic(
+    async () => {
+      const res = await fetch(apiUrl('/api/teacher/reset'), {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      return parseJson(res);
+    },
+    () => staticFallbackEngine.teacherResetAll(),
+  );
 }
 
 export interface FruitHitEvent {
@@ -237,6 +370,7 @@ export class RealtimeConnection {
   private reconnectTimer: number | null = null;
   private retryDelay = 1000;
   private closedManually = false;
+  private usingStatic = false;
   private teacherToken: string | null = null;
   private playerAuth: { sessionId: string; sessionToken: string } | null = null;
   private lastPose: { x: number; z: number; yaw: number } | null = null;
@@ -248,11 +382,34 @@ export class RealtimeConnection {
 
   public connect(): void {
     this.closedManually = false;
+    if (forceStaticMode) {
+      this.activateStaticMode();
+      return;
+    }
     this.openSocket();
+  }
+
+  private activateStaticMode(): void {
+    if (this.usingStatic) return;
+    this.usingStatic = true;
+    forceStaticMode = true;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.ws) {
+      this.ws.close();
+      this.ws = null;
+    }
+    staticFallbackEngine.subscribe(this.listeners);
+    if (this.playerAuth) {
+      staticFallbackEngine.joinOrLeavePlayer(this.playerAuth.sessionId);
+    }
   }
 
   public setTeacherToken(token: string | null): void {
     this.teacherToken = token;
+    if (this.usingStatic) return;
     if (token && this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ type: 'auth:teacher', token }));
     }
@@ -266,6 +423,11 @@ export class RealtimeConnection {
     if (sessionId && sessionToken) {
       this.playerAuth = { sessionId, sessionToken };
       if (initialPose) this.lastPose = { ...initialPose };
+      if (this.usingStatic || forceStaticMode) {
+        this.activateStaticMode();
+        staticFallbackEngine.joinOrLeavePlayer(sessionId);
+        return;
+      }
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
         this.ws.send(
           JSON.stringify({
@@ -277,7 +439,9 @@ export class RealtimeConnection {
         );
       }
     } else {
-      if (this.playerAuth && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      if (this.usingStatic) {
+        staticFallbackEngine.joinOrLeavePlayer(null);
+      } else if (this.playerAuth && this.ws && this.ws.readyState === WebSocket.OPEN) {
         this.ws.send(JSON.stringify({ type: 'player:leave' }));
       }
       this.playerAuth = null;
@@ -287,6 +451,10 @@ export class RealtimeConnection {
 
   public sendPlayerMove(x: number, z: number, yaw: number, speed: number): void {
     this.lastPose = { x, z, yaw };
+    if (this.usingStatic) {
+      staticFallbackEngine.moveLocalPlayer(x, z, yaw, speed);
+      return;
+    }
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.playerAuth) {
       return;
     }
@@ -294,6 +462,10 @@ export class RealtimeConnection {
   }
 
   public sendToggleDoor(doorId: string): void {
+    if (this.usingStatic) {
+      staticFallbackEngine.toggleDoor(doorId);
+      return;
+    }
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.playerAuth) {
       return;
     }
@@ -301,6 +473,10 @@ export class RealtimeConnection {
   }
 
   public sendHideState(isHiding: boolean, hidingSpotId: string | null): void {
+    if (this.usingStatic) {
+      staticFallbackEngine.setHideState(isHiding, hidingSpotId);
+      return;
+    }
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.playerAuth) {
       return;
     }
@@ -314,6 +490,10 @@ export class RealtimeConnection {
   }
 
   public sendPalTree(): void {
+    if (this.usingStatic) {
+      staticFallbackEngine.triggerPalTree();
+      return;
+    }
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.playerAuth) {
       return;
     }
@@ -321,16 +501,39 @@ export class RealtimeConnection {
   }
 
   public sendRespawn(): void {
+    if (this.usingStatic) {
+      if (this.playerAuth) {
+        staticFallbackEngine.respawnSession(this.playerAuth.sessionId);
+      }
+      return;
+    }
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.playerAuth) {
       return;
     }
     this.ws.send(JSON.stringify({ type: 'player:respawn' }));
   }
 
+  private getWsUrl(): string {
+    if (API_BASE.length > 0) {
+      try {
+        const parsed = new URL(API_BASE);
+        const wsProto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+        return `${wsProto}//${parsed.host}/ws`;
+      } catch {
+        // Fallback to window host
+      }
+    }
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${protocol}//${window.location.host}/ws`;
+  }
+
   private openSocket(): void {
     if (typeof window === 'undefined' || this.closedManually) return;
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${protocol}//${window.location.host}/ws`;
+    if (forceStaticMode) {
+      this.activateStaticMode();
+      return;
+    }
+    const url = this.getWsUrl();
 
     try {
       const socket = new WebSocket(url);
@@ -458,8 +661,12 @@ export class RealtimeConnection {
 
       socket.onclose = () => {
         if (this.ws !== socket) return;
-        this.listeners.onConnectionChange?.(false);
         this.ws = null;
+        if (forceStaticMode) {
+          this.activateStaticMode();
+          return;
+        }
+        this.listeners.onConnectionChange?.(false);
         if (!this.closedManually) {
           this.scheduleReconnect();
         }
@@ -475,6 +682,10 @@ export class RealtimeConnection {
 
   private scheduleReconnect(): void {
     if (this.closedManually || this.reconnectTimer !== null) return;
+    if (forceStaticMode) {
+      this.activateStaticMode();
+      return;
+    }
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
       this.retryDelay = Math.min(8000, Math.round(this.retryDelay * 1.6));
@@ -484,6 +695,10 @@ export class RealtimeConnection {
 
   public disconnect(): void {
     this.closedManually = true;
+    if (this.usingStatic) {
+      staticFallbackEngine.unsubscribe(this.listeners);
+      this.usingStatic = false;
+    }
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
