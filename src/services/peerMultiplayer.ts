@@ -1,0 +1,875 @@
+import Peer, { type DataConnection } from 'peerjs';
+import type {
+  AvatarConfig,
+  ClassRoom,
+  FruitProjectileEvent,
+  LeaderboardEntry,
+  ParticipantStatus,
+  RemotePlayerState,
+  ResumeSessionResponse,
+  RoundStateSnapshot,
+  StartSessionResponse,
+  SubmitAnswerRequest,
+  SubmitAnswerResponse,
+  TeacherDashboardPayload,
+  TeacherSettings,
+  WorldDoorState,
+} from '../shared/types';
+import type { FruitHitEvent, PlayerPalEvent, RealtimeListeners } from './realtimeClient';
+import { staticFallbackEngine } from './staticFallbackEngine';
+
+const PEER_PREFIX = 'rem-erreman-room-';
+const HOST_ROOM_STORAGE_KEY = 'rem_erreman_host_room_code_v1';
+const STUDENT_LB_CACHE_KEY = 'rem_erreman_student_lb_cache_v1';
+const ROOM_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+
+const PEER_ICE_CONFIG: RTCConfiguration = {
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+  ],
+};
+
+export interface PeerHostStatus {
+  state: 'idle' | 'starting' | 'open' | 'error';
+  roomCode: string | null;
+  connectedPeers: number;
+  error: string | null;
+}
+
+export interface PeerClientStatus {
+  state: 'idle' | 'connecting' | 'connected' | 'error';
+  roomCode: string | null;
+  error: string | null;
+}
+
+export function normalizeRoomCode(raw: string): string {
+  return raw
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 8);
+}
+
+export function generateRoomCode(length = 5): string {
+  let out = '';
+  for (let i = 0; i < length; i += 1) {
+    out += ROOM_ALPHABET[Math.floor(Math.random() * ROOM_ALPHABET.length)];
+  }
+  return out;
+}
+
+export function getSavedHostRoomCode(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const saved = window.localStorage.getItem(HOST_ROOM_STORAGE_KEY);
+    return saved ? normalizeRoomCode(saved) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function buildRoomShareUrl(roomCode: string): string {
+  if (typeof window === 'undefined') return '';
+  const url = new URL(window.location.href);
+  url.searchParams.set('room', normalizeRoomCode(roomCode));
+  return url.toString();
+}
+
+export function readRoomCodeFromUrl(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const params = new URLSearchParams(window.location.search);
+    return normalizeRoomCode(params.get('room') ?? '');
+  } catch {
+    return '';
+  }
+}
+
+function saveStudentLeaderboardCache(entries: LeaderboardEntry[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      STUDENT_LB_CACHE_KEY,
+      JSON.stringify({ updatedAt: new Date().toISOString(), leaderboard: entries }),
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+type HostRpcRequest =
+  | {
+      type: 'rpc:req';
+      reqId: string;
+      method: 'startSession';
+      args: { studentName: string; className: ClassRoom; avatar: AvatarConfig };
+    }
+  | {
+      type: 'rpc:req';
+      reqId: string;
+      method: 'resumeSession';
+      args: { sessionId: string };
+    }
+  | {
+      type: 'rpc:req';
+      reqId: string;
+      method: 'submitAnswer';
+      args: { sessionId: string; payload: SubmitAnswerRequest };
+    }
+  | {
+      type: 'rpc:req';
+      reqId: string;
+      method: 'respawnSession';
+      args: { sessionId: string };
+    }
+  | {
+      type: 'rpc:req';
+      reqId: string;
+      method: 'finishSession';
+      args: { sessionId: string };
+    }
+  | {
+      type: 'rpc:req';
+      reqId: string;
+      method: 'getWorldState';
+    }
+  | {
+      type: 'rpc:req';
+      reqId: string;
+      method: 'getLeaderboard';
+    };
+
+type ClientActionEvent =
+  | { type: 'player:move'; sessionId: string; x: number; z: number; yaw: number; speed: number }
+  | { type: 'door:toggle'; sessionId: string; doorId: string }
+  | { type: 'player:hide'; sessionId: string; isHiding: boolean; hidingSpotId: string | null }
+  | { type: 'player:pal'; sessionId: string }
+  | { type: 'player:respawn'; sessionId: string }
+  | { type: 'player:leave'; sessionId: string };
+
+type HostBroadcastPacket =
+  | {
+      type: 'world:snapshot';
+      doors: WorldDoorState[];
+      players: RemotePlayerState[];
+      round: RoundStateSnapshot;
+      settings: TeacherSettings;
+    }
+  | { type: 'leaderboard:update'; leaderboard: LeaderboardEntry[]; updatedAt: string }
+  | { type: 'world:players'; players: RemotePlayerState[] }
+  | { type: 'world:doors'; doors: WorldDoorState[] }
+  | { type: 'round:update'; round: RoundStateSnapshot }
+  | { type: 'world:fruit_thrown'; projectile: FruitProjectileEvent }
+  | { type: 'world:fruit_hit'; event: FruitHitEvent }
+  | { type: 'round:player_pal'; event: PlayerPalEvent }
+  | { type: 'settings:update'; settings: TeacherSettings }
+  | { type: 'rpc:res'; reqId: string; ok: boolean; data?: unknown; error?: string };
+
+interface HostPeerSlot {
+  conn: DataConnection;
+  sessionId: string | null;
+}
+
+class PeerMultiplayerManager {
+  // === Teacher Host State ===
+  private hostPeer: Peer | null = null;
+  private hostConnections = new Map<string, HostPeerSlot>();
+  private hostStatus: PeerHostStatus = {
+    state: 'idle',
+    roomCode: null,
+    connectedPeers: 0,
+    error: null,
+  };
+  private hostStatusListeners = new Set<(status: PeerHostStatus) => void>();
+  private hostDashboardListeners = new Set<(dashboard: TeacherDashboardPayload) => void>();
+  private hostEngineSub: RealtimeListeners | null = null;
+
+  // === Student Client State ===
+  private clientPeer: Peer | null = null;
+  private clientConn: DataConnection | null = null;
+  private clientStatus: PeerClientStatus = {
+    state: 'idle',
+    roomCode: null,
+    error: null,
+  };
+  private clientStatusListeners = new Set<(status: PeerClientStatus) => void>();
+  private clientEventListeners = new Set<RealtimeListeners>();
+  private pendingRpcs = new Map<
+    string,
+    {
+      resolve: (val: unknown) => void;
+      reject: (err: Error) => void;
+      timer: number;
+    }
+  >();
+
+  // =========================================================================
+  // TEACHER HOST MODE (Authoritative Room Host via PeerJS WebRTC)
+  // =========================================================================
+
+  public getHostStatus(): PeerHostStatus {
+    return { ...this.hostStatus };
+  }
+
+  public isHostRunning(): boolean {
+    return this.hostStatus.state === 'open' && Boolean(this.hostPeer);
+  }
+
+  public subscribeHostStatus(cb: (status: PeerHostStatus) => void): () => void {
+    this.hostStatusListeners.add(cb);
+    cb({ ...this.hostStatus });
+    return () => {
+      this.hostStatusListeners.delete(cb);
+    };
+  }
+
+  public subscribeHostDashboard(cb: (dash: TeacherDashboardPayload) => void): () => void {
+    this.hostDashboardListeners.add(cb);
+    return () => {
+      this.hostDashboardListeners.delete(cb);
+    };
+  }
+
+  private updateHostStatus(partial: Partial<PeerHostStatus>): void {
+    this.hostStatus = {
+      ...this.hostStatus,
+      ...partial,
+      connectedPeers: this.hostConnections.size,
+    };
+    const snap = { ...this.hostStatus };
+    this.hostStatusListeners.forEach((cb) => cb(snap));
+  }
+
+  private broadcastToStudents(packet: HostBroadcastPacket): void {
+    for (const slot of this.hostConnections.values()) {
+      if (slot.conn.open) {
+        try {
+          slot.conn.send(packet);
+        } catch {
+          // Ignore broken channel until close event cleans it
+        }
+      }
+    }
+  }
+
+  private ensureHostEngineSubscription(): void {
+    if (this.hostEngineSub) return;
+    this.hostEngineSub = {
+      onLeaderboard: (entries, updatedAt) => {
+        this.broadcastToStudents({
+          type: 'leaderboard:update',
+          leaderboard: entries,
+          updatedAt,
+        });
+      },
+      onWorldPlayers: (players) => {
+        this.broadcastToStudents({ type: 'world:players', players });
+      },
+      onDoorsUpdate: (doors) => {
+        this.broadcastToStudents({ type: 'world:doors', doors });
+      },
+      onRoundUpdate: (round) => {
+        this.broadcastToStudents({ type: 'round:update', round });
+      },
+      onFruitThrown: (projectile) => {
+        this.broadcastToStudents({ type: 'world:fruit_thrown', projectile });
+      },
+      onFruitHit: (event) => {
+        this.broadcastToStudents({ type: 'world:fruit_hit', event });
+      },
+      onPlayerPal: (event) => {
+        this.broadcastToStudents({ type: 'round:player_pal', event });
+      },
+      onSettingsUpdate: (settings) => {
+        this.broadcastToStudents({ type: 'settings:update', settings });
+      },
+      onTeacherDashboard: (dashboard) => {
+        this.hostDashboardListeners.forEach((cb) => cb(dashboard));
+      },
+    };
+    staticFallbackEngine.setHostActive(true);
+    staticFallbackEngine.subscribe(this.hostEngineSub);
+  }
+
+  public async startHost(requestedCode?: string): Promise<string> {
+    this.stopHost();
+    const isCustom = Boolean(requestedCode && normalizeRoomCode(requestedCode).length >= 4);
+    const code = isCustom
+      ? normalizeRoomCode(requestedCode!)
+      : getSavedHostRoomCode() || generateRoomCode(5);
+
+    this.updateHostStatus({
+      state: 'starting',
+      roomCode: code,
+      error: null,
+    });
+
+    return this.openHostPeer(code, !isCustom, 0);
+  }
+
+  private openHostPeer(
+    code: string,
+    allowRetryWithNewCode: boolean,
+    attempt: number,
+  ): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const peerId = `${PEER_PREFIX}${code}`;
+      let settled = false;
+
+      const peer = new Peer(peerId, {
+        debug: 0,
+        config: PEER_ICE_CONFIG,
+      });
+      this.hostPeer = peer;
+
+      const timeout = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try {
+          peer.destroy();
+        } catch {
+          // Ignore
+        }
+        const msg = 'Gagal menghubungi server sinyal PeerJS. Periksa koneksi internet Anda.';
+        this.updateHostStatus({ state: 'error', roomCode: null, error: msg });
+        reject(new Error(msg));
+      }, 12000);
+
+      peer.on('open', () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timeout);
+        try {
+          window.localStorage.setItem(HOST_ROOM_STORAGE_KEY, code);
+        } catch {
+          // Ignore
+        }
+        this.ensureHostEngineSubscription();
+        this.updateHostStatus({
+          state: 'open',
+          roomCode: code,
+          error: null,
+        });
+        resolve(code);
+      });
+
+      peer.on('connection', (conn) => {
+        this.attachIncomingStudentConnection(conn);
+      });
+
+      peer.on('disconnected', () => {
+        if (this.hostPeer === peer && !peer.destroyed) {
+          try {
+            peer.reconnect();
+          } catch {
+            // Ignore reconnect errors
+          }
+        }
+      });
+
+      peer.on('error', (err: Error & { type?: string }) => {
+        const errType = err?.type ?? '';
+        if (!settled) {
+          window.clearTimeout(timeout);
+          if (errType === 'unavailable-id' && allowRetryWithNewCode && attempt < 3) {
+            settled = true;
+            try {
+              peer.destroy();
+            } catch {
+              // Ignore
+            }
+            const freshCode = generateRoomCode(5);
+            this.openHostPeer(freshCode, true, attempt + 1)
+              .then(resolve)
+              .catch(reject);
+            return;
+          }
+          settled = true;
+          const msg =
+            errType === 'unavailable-id'
+              ? `Kode Room ${code} sedang dipakai perangkat lain. Klik Acak Kode.`
+              : 'Koneksi Host P2P terganggu. Pastikan internet aktif lalu coba lagi.';
+          this.updateHostStatus({ state: 'error', roomCode: null, error: msg });
+          reject(new Error(msg));
+        } else if (errType === 'network' || errType === 'server-error') {
+          this.updateHostStatus({
+            error: 'Sinyal PeerJS sempat putus, mencoba menyambung ulang...',
+          });
+        }
+      });
+    });
+  }
+
+  private attachIncomingStudentConnection(conn: DataConnection): void {
+    const connKey = conn.connectionId || conn.peer;
+    const slot: HostPeerSlot = { conn, sessionId: null };
+    this.hostConnections.set(connKey, slot);
+    this.updateHostStatus({});
+
+    conn.on('open', () => {
+      const world = staticFallbackEngine.getWorldState();
+      const lb = staticFallbackEngine.getLeaderboard();
+      try {
+        conn.send({
+          type: 'world:snapshot',
+          doors: world.doors,
+          players: world.players,
+          round: world.round,
+          settings: world.settings,
+        } satisfies HostBroadcastPacket);
+        conn.send({
+          type: 'leaderboard:update',
+          leaderboard: lb.leaderboard,
+          updatedAt: lb.updatedAt,
+        } satisfies HostBroadcastPacket);
+      } catch {
+        // Ignore send errors on closing channel
+      }
+      this.updateHostStatus({});
+    });
+
+    conn.on('data', (raw) => {
+      this.handleHostIncomingMessage(slot, raw);
+    });
+
+    const cleanup = () => {
+      if (!this.hostConnections.has(connKey)) return;
+      this.hostConnections.delete(connKey);
+      if (slot.sessionId) {
+        staticFallbackEngine.removeLivePlayer(slot.sessionId);
+      }
+      this.updateHostStatus({});
+    };
+
+    conn.on('close', cleanup);
+    conn.on('error', cleanup);
+  }
+
+  private handleHostIncomingMessage(slot: HostPeerSlot, raw: unknown): void {
+    if (!raw || typeof raw !== 'object') return;
+    const msg = raw as HostRpcRequest | ClientActionEvent;
+
+    if (msg.type === 'rpc:req' && typeof msg.reqId === 'string') {
+      try {
+        let data: unknown;
+        switch (msg.method) {
+          case 'startSession': {
+            const res = staticFallbackEngine.startSession(
+              msg.args.studentName,
+              msg.args.className,
+              msg.args.avatar,
+              false,
+            );
+            slot.sessionId = res.sessionId;
+            data = res;
+            break;
+          }
+          case 'resumeSession': {
+            const res = staticFallbackEngine.resumeSession(msg.args.sessionId, false);
+            slot.sessionId = res.sessionId;
+            data = res;
+            break;
+          }
+          case 'submitAnswer': {
+            data = staticFallbackEngine.submitAnswer(msg.args.sessionId, msg.args.payload);
+            break;
+          }
+          case 'respawnSession': {
+            data = staticFallbackEngine.respawnSession(msg.args.sessionId);
+            break;
+          }
+          case 'finishSession': {
+            data = staticFallbackEngine.finishSession(msg.args.sessionId);
+            if (slot.sessionId === msg.args.sessionId) {
+              slot.sessionId = null;
+            }
+            break;
+          }
+          case 'getWorldState': {
+            data = staticFallbackEngine.getWorldState();
+            break;
+          }
+          case 'getLeaderboard': {
+            data = staticFallbackEngine.getLeaderboard();
+            break;
+          }
+          default:
+            throw new Error('Perintah room tidak dikenali.');
+        }
+        slot.conn.send({
+          type: 'rpc:res',
+          reqId: msg.reqId,
+          ok: true,
+          data,
+        } satisfies HostBroadcastPacket);
+      } catch (err) {
+        slot.conn.send({
+          type: 'rpc:res',
+          reqId: msg.reqId,
+          ok: false,
+          error: err instanceof Error ? err.message : 'Gagal memproses permintaan room.',
+        } satisfies HostBroadcastPacket);
+      }
+      return;
+    }
+
+    // Fire-and-forget live game events from student
+    const sid = slot.sessionId || ('sessionId' in msg ? msg.sessionId : null);
+    if (!sid) return;
+
+    if (msg.type === 'player:move') {
+      staticFallbackEngine.movePlayer(sid, msg.x, msg.z, msg.yaw, msg.speed);
+    } else if (msg.type === 'door:toggle' && typeof msg.doorId === 'string') {
+      staticFallbackEngine.toggleDoor(msg.doorId, sid);
+    } else if (msg.type === 'player:hide') {
+      staticFallbackEngine.setHideState(Boolean(msg.isHiding), msg.hidingSpotId ?? null, sid);
+    } else if (msg.type === 'player:pal') {
+      staticFallbackEngine.triggerPalTree(sid);
+    } else if (msg.type === 'player:respawn') {
+      try {
+        staticFallbackEngine.respawnSession(sid);
+      } catch {
+        // Ignore if session missing
+      }
+    } else if (msg.type === 'player:leave') {
+      staticFallbackEngine.removeLivePlayer(sid);
+      slot.sessionId = null;
+    }
+  }
+
+  public stopHost(): void {
+    for (const slot of this.hostConnections.values()) {
+      try {
+        slot.conn.close();
+      } catch {
+        // Ignore
+      }
+    }
+    this.hostConnections.clear();
+
+    if (this.hostEngineSub) {
+      staticFallbackEngine.unsubscribe(this.hostEngineSub);
+      this.hostEngineSub = null;
+    }
+    staticFallbackEngine.setHostActive(false);
+
+    if (this.hostPeer) {
+      try {
+        this.hostPeer.destroy();
+      } catch {
+        // Ignore
+      }
+      this.hostPeer = null;
+    }
+
+    this.updateHostStatus({
+      state: 'idle',
+      roomCode: null,
+      error: null,
+    });
+  }
+
+  // =========================================================================
+  // STUDENT CLIENT MODE (Joins Teacher Host Room via Room Code)
+  // =========================================================================
+
+  public getClientStatus(): PeerClientStatus {
+    return { ...this.clientStatus };
+  }
+
+  public isClientConnected(): boolean {
+    return (
+      this.clientStatus.state === 'connected' &&
+      Boolean(this.clientConn && this.clientConn.open)
+    );
+  }
+
+  public getJoinedRoomCode(): string | null {
+    return this.isClientConnected() ? this.clientStatus.roomCode : null;
+  }
+
+  public subscribeClientStatus(cb: (status: PeerClientStatus) => void): () => void {
+    this.clientStatusListeners.add(cb);
+    cb({ ...this.clientStatus });
+    return () => {
+      this.clientStatusListeners.delete(cb);
+    };
+  }
+
+  public subscribeClientEvents(listener: RealtimeListeners): () => void {
+    this.clientEventListeners.add(listener);
+    return () => {
+      this.clientEventListeners.delete(listener);
+    };
+  }
+
+  private updateClientStatus(partial: Partial<PeerClientStatus>): void {
+    this.clientStatus = { ...this.clientStatus, ...partial };
+    const snap = { ...this.clientStatus };
+    this.clientStatusListeners.forEach((cb) => cb(snap));
+  }
+
+  public async connectToRoom(rawRoomCode: string): Promise<void> {
+    const code = normalizeRoomCode(rawRoomCode);
+    if (code.length < 4) {
+      throw new Error('Kode Room minimal 4 huruf/angka.');
+    }
+
+    // Reuse existing open connection if already connected to the same room
+    if (
+      this.clientStatus.state === 'connected' &&
+      this.clientStatus.roomCode === code &&
+      this.clientConn?.open
+    ) {
+      return;
+    }
+
+    this.disconnectClient();
+    this.updateClientStatus({ state: 'connecting', roomCode: code, error: null });
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const peer = new Peer({
+        debug: 0,
+        config: PEER_ICE_CONFIG,
+      });
+      this.clientPeer = peer;
+
+      const timeout = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        this.disconnectClient();
+        const msg = `Room ${code} tidak merespons. Pastikan Guru sudah klik "Buka Room Kelas" di Dashboard Guru.`;
+        this.updateClientStatus({ state: 'error', roomCode: null, error: msg });
+        reject(new Error(msg));
+      }, 12000);
+
+      peer.on('open', () => {
+        const conn = peer.connect(`${PEER_PREFIX}${code}`, {
+          reliable: true,
+        });
+        this.clientConn = conn;
+
+        conn.on('open', () => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timeout);
+          this.updateClientStatus({
+            state: 'connected',
+            roomCode: code,
+            error: null,
+          });
+          this.clientEventListeners.forEach((l) => l.onConnectionChange?.(true));
+          resolve();
+        });
+
+        conn.on('data', (raw) => {
+          this.handleClientIncomingPacket(raw);
+        });
+
+        conn.on('close', () => {
+          if (this.clientConn !== conn) return;
+          this.rejectAllPendingRpcs('Koneksi ke Room Guru terputus.');
+          this.clientConn = null;
+          this.updateClientStatus({
+            state: 'idle',
+            roomCode: null,
+            error: 'Koneksi ke Room Guru berakhir.',
+          });
+          this.clientEventListeners.forEach((l) => l.onConnectionChange?.(false));
+        });
+
+        conn.on('error', () => {
+          if (!settled) {
+            settled = true;
+            window.clearTimeout(timeout);
+            this.disconnectClient();
+            const msg = `Tidak dapat terhubung ke Room ${code}. Periksa kembali Kode Room dari Guru.`;
+            this.updateClientStatus({ state: 'error', roomCode: null, error: msg });
+            reject(new Error(msg));
+          }
+        });
+      });
+
+      peer.on('error', (err: Error & { type?: string }) => {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timeout);
+          this.disconnectClient();
+          const msg =
+            err?.type === 'peer-unavailable'
+              ? `Room ${code} tidak ditemukan. Pastikan Guru sudah membuka Room Kelas.`
+              : 'Gagal menyambung PeerJS P2P. Periksa koneksi internet perangkat.';
+          this.updateClientStatus({ state: 'error', roomCode: null, error: msg });
+          reject(new Error(msg));
+        }
+      });
+    });
+  }
+
+  private handleClientIncomingPacket(raw: unknown): void {
+    if (!raw || typeof raw !== 'object') return;
+    const packet = raw as HostBroadcastPacket;
+
+    if (packet.type === 'rpc:res') {
+      const pending = this.pendingRpcs.get(packet.reqId);
+      if (!pending) return;
+      this.pendingRpcs.delete(packet.reqId);
+      window.clearTimeout(pending.timer);
+      if (packet.ok) {
+        pending.resolve(packet.data);
+      } else {
+        pending.reject(new Error(packet.error || 'Gagal memproses data di Room Guru.'));
+      }
+      return;
+    }
+
+    if (packet.type === 'world:snapshot') {
+      this.clientEventListeners.forEach((l) =>
+        l.onWorldSnapshot?.(packet.doors, packet.players, packet.round, packet.settings),
+      );
+    } else if (packet.type === 'leaderboard:update') {
+      saveStudentLeaderboardCache(packet.leaderboard);
+      this.clientEventListeners.forEach((l) =>
+        l.onLeaderboard(packet.leaderboard, packet.updatedAt),
+      );
+    } else if (packet.type === 'world:players') {
+      this.clientEventListeners.forEach((l) => l.onWorldPlayers?.(packet.players));
+    } else if (packet.type === 'world:doors') {
+      this.clientEventListeners.forEach((l) => l.onDoorsUpdate?.(packet.doors));
+    } else if (packet.type === 'round:update') {
+      this.clientEventListeners.forEach((l) => l.onRoundUpdate?.(packet.round));
+    } else if (packet.type === 'world:fruit_thrown') {
+      this.clientEventListeners.forEach((l) => l.onFruitThrown?.(packet.projectile));
+    } else if (packet.type === 'world:fruit_hit') {
+      this.clientEventListeners.forEach((l) => l.onFruitHit?.(packet.event));
+    } else if (packet.type === 'round:player_pal') {
+      this.clientEventListeners.forEach((l) => l.onPlayerPal?.(packet.event));
+    } else if (packet.type === 'settings:update') {
+      this.clientEventListeners.forEach((l) => l.onSettingsUpdate?.(packet.settings));
+    }
+  }
+
+  private rejectAllPendingRpcs(reason: string): void {
+    for (const [id, item] of this.pendingRpcs.entries()) {
+      window.clearTimeout(item.timer);
+      item.reject(new Error(reason));
+      this.pendingRpcs.delete(id);
+    }
+  }
+
+  public rpcCall<T>(
+    method: HostRpcRequest['method'],
+    args?: Record<string, unknown>,
+  ): Promise<T> {
+    if (!this.clientConn || !this.clientConn.open) {
+      return Promise.reject(new Error('Belum terhubung ke Room Guru.'));
+    }
+    const reqId = `rpc-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    return new Promise<T>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        this.pendingRpcs.delete(reqId);
+        reject(new Error('Permintaan ke Room Guru melewati batas waktu.'));
+      }, 10000);
+
+      this.pendingRpcs.set(reqId, {
+        resolve: resolve as (val: unknown) => void,
+        reject,
+        timer,
+      });
+
+      try {
+        this.clientConn!.send({
+          type: 'rpc:req',
+          reqId,
+          method,
+          ...(args ? { args } : {}),
+        });
+      } catch (err) {
+        window.clearTimeout(timer);
+        this.pendingRpcs.delete(reqId);
+        reject(err instanceof Error ? err : new Error('Gagal mengirim data ke Room Guru.'));
+      }
+    });
+  }
+
+  public sendClientEvent(event: ClientActionEvent): void {
+    if (!this.clientConn || !this.clientConn.open) return;
+    try {
+      this.clientConn.send(event);
+    } catch {
+      // Ignore transient send errors
+    }
+  }
+
+  public disconnectClient(): void {
+    this.rejectAllPendingRpcs('Keluar dari Room.');
+    if (this.clientConn) {
+      try {
+        this.clientConn.close();
+      } catch {
+        // Ignore
+      }
+      this.clientConn = null;
+    }
+    if (this.clientPeer) {
+      try {
+        this.clientPeer.destroy();
+      } catch {
+        // Ignore
+      }
+      this.clientPeer = null;
+    }
+    this.updateClientStatus({ state: 'idle', roomCode: null, error: null });
+  }
+
+  // Typed RPC shortcuts for realtimeClient.ts
+  public clientStartSession(
+    studentName: string,
+    className: ClassRoom,
+    avatar: AvatarConfig,
+  ): Promise<StartSessionResponse> {
+    return this.rpcCall<StartSessionResponse>('startSession', {
+      studentName,
+      className,
+      avatar,
+    });
+  }
+
+  public clientResumeSession(sessionId: string): Promise<ResumeSessionResponse> {
+    return this.rpcCall<ResumeSessionResponse>('resumeSession', { sessionId });
+  }
+
+  public clientSubmitAnswer(
+    sessionId: string,
+    payload: SubmitAnswerRequest,
+  ): Promise<SubmitAnswerResponse> {
+    return this.rpcCall<SubmitAnswerResponse>('submitAnswer', { sessionId, payload });
+  }
+
+  public clientRespawnSession(sessionId: string): Promise<{
+    ok: boolean;
+    participantStatus: ParticipantStatus;
+    spawnX: number;
+    spawnZ: number;
+    spawnYaw: number;
+    players: RemotePlayerState[];
+    round: RoundStateSnapshot;
+  }> {
+    return this.rpcCall('respawnSession', { sessionId });
+  }
+
+  public clientFinishSession(sessionId: string): Promise<{
+    ok: boolean;
+    score: number;
+    gamePoints: number;
+    correctCount: number;
+    answeredCount: number;
+    rank: number;
+  }> {
+    return this.rpcCall('finishSession', { sessionId });
+  }
+}
+
+export const peerMultiplayer = new PeerMultiplayerManager();

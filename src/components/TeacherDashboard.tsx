@@ -2,16 +2,24 @@ import { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   BarChart3,
+  BookOpen,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Copy,
   Download,
+  FileSpreadsheet,
+  Link2,
   Lock,
   LogOut,
   Play,
+  Radio,
+  RefreshCw,
   Search,
   Trash2,
   Users,
+  WifiOff,
   X,
   XCircle,
 } from 'lucide-react';
@@ -28,7 +36,15 @@ import {
   apiTeacherResetAll,
   apiTeacherStartNewRound,
   apiTeacherUpdateSettings,
+  isKnownStaticHost,
 } from '../services/realtimeClient';
+import {
+  buildRoomShareUrl,
+  generateRoomCode,
+  peerMultiplayer,
+  type PeerHostStatus,
+} from '../services/peerMultiplayer';
+import { hasLocalTeacherPin, staticFallbackEngine } from '../services/staticFallbackEngine';
 
 interface TeacherDashboardProps {
   token: string | null;
@@ -93,6 +109,22 @@ export function TeacherDashboard({
   const [confirmReset, setConfirmReset] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [hostStatus, setHostStatus] = useState<PeerHostStatus>(() =>
+    peerMultiplayer.getHostStatus(),
+  );
+  const [copiedKind, setCopiedKind] = useState<'code' | 'link' | null>(null);
+  const [showGuide, setShowGuide] = useState<boolean>(true);
+  const isFirstStaticPin = useMemo(
+    () => isKnownStaticHost() && !hasLocalTeacherPin(),
+    [],
+  );
+
+  useEffect(() => {
+    const unsub = peerMultiplayer.subscribeHostStatus((st) => {
+      setHostStatus(st);
+    });
+    return unsub;
+  }, []);
 
   const dynamicClasses = useMemo(() => {
     const set = new Set<string>();
@@ -236,6 +268,94 @@ export function TeacherDashboard({
     URL.revokeObjectURL(url);
   };
 
+  const handleExportCsv = () => {
+    if (!dashboard || filteredStudents.length === 0) return;
+    const escapeCsv = (val: string | number) => {
+      const raw = String(val);
+      const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    const headers = [
+      'No',
+      'Asmana Sampeyan',
+      'Kelas',
+      'Status',
+      'Total Poin',
+      'PAL (+30)',
+      'Kena Buah',
+      'Nilai (0-100)',
+      'Soal Benar',
+      'Soal Dijawab',
+      'Kombo Terbaik',
+      'Durasi',
+      'Waktu Mulai',
+      'Waktu Selesai',
+    ];
+    const rows = filteredStudents.map((s, idx) => [
+      idx + 1,
+      s.studentName,
+      s.className,
+      s.status === 'finished' ? 'Selesai' : 'Bermain',
+      s.gamePoints,
+      s.palCount,
+      s.foundCount,
+      s.score,
+      s.correctCount,
+      s.answeredCount,
+      `${s.maxStreak}x`,
+      formatDuration(s.elapsedSeconds),
+      formatIsoToWib(s.startedAt),
+      formatIsoToWib(s.finishedAt),
+    ]);
+    const csvContent = [headers, ...rows]
+      .map((line) => line.map(escapeCsv).join(','))
+      .join('\r\n');
+
+    const blob = new Blob([`\uFEFF${csvContent}`], {
+      type: 'text/csv;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `hasil-rem-erreman-bahasa-madura-${new Date()
+      .toISOString()
+      .slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleStartHostRoom = async (freshRandom = false) => {
+    if (busyAction) return;
+    setActionError(null);
+    setBusyAction(true);
+    try {
+      await peerMultiplayer.startHost(freshRandom ? generateRoomCode(5) : undefined);
+      onDashboardUpdate(staticFallbackEngine.getTeacherDashboard());
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Gagal membuka Room Host P2P.',
+      );
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleStopHostRoom = () => {
+    peerMultiplayer.stopHost();
+  };
+
+  const handleCopyText = async (text: string, kind: 'code' | 'link') => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKind(kind);
+      window.setTimeout(() => setCopiedKind(null), 2000);
+    } catch {
+      setActionError('Gagal menyalin otomatis. Silakan salin kode secara manual.');
+    }
+  };
+
   const handleTeacherActionError = (err: unknown, fallbackMsg: string) => {
     const status = (err as { status?: number })?.status;
     if (status === 401) {
@@ -361,7 +481,9 @@ export function TeacherDashboard({
             Dashboard Guru
           </h2>
           <p className="mt-1 text-sm text-[#525B6B]">
-            Masukkan kode akses guru untuk mengatur penjaga Zaura (Sedang) / Keenan (Sulit) dan memantau hasil kuis langsung.
+            {isFirstStaticPin
+              ? 'Buat PIN guru baru (minimal 4 karakter) untuk perangkat ini guna membuka Room Kelas P2P dan menyimpan rekap nilai lokal.'
+              : 'Masukkan kode akses guru untuk membuka Room Kelas P2P, mengatur penjaga Zaura / Keenan, dan mengunduh rekap nilai.'}
           </p>
 
           <form onSubmit={handleLogin} className="mt-5 space-y-4">
@@ -427,7 +549,15 @@ export function TeacherDashboard({
             </span>
           </div>
           <p className="mt-0.5 text-xs text-[#525B6B]">
-            {connected ? '1 Server Aktif (Maks 50 Pemain)' : 'Menyambungkan ulang'} · Penjaga {dashboard.settings.botDifficulty === 'hard' ? 'Keenan (Level Sulit)' : 'Zaura (Level Sedang)'}
+            {hostStatus.state === 'open' && hostStatus.roomCode
+              ? `Host Room P2P Aktif (${hostStatus.roomCode}) · ${hostStatus.connectedPeers} siswa terhubung`
+              : connected
+                ? 'Tersambung · Penyimpanan Lokal Aktif'
+                : 'Mode Lokal · Klik Buka Room Kelas untuk Multiplayer P2P'}{' '}
+            · Penjaga{' '}
+            {dashboard.settings.botDifficulty === 'hard'
+              ? 'Keenan (Level Sulit)'
+              : 'Zaura (Level Sedang)'}
           </p>
         </div>
 
@@ -439,16 +569,27 @@ export function TeacherDashboard({
             className="flex min-h-[42px] items-center gap-2 rounded-xl bg-[#0D8A5F] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#0B714E] disabled:opacity-45"
           >
             <Play className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Kumpulkan Dekat PAL &amp; Acak Nama</span>
+            <span className="hidden md:inline">Kumpulkan Dekat PAL</span>
           </button>
           <button
             type="button"
             onClick={handleExportXls}
             disabled={filteredStudents.length === 0}
-            className="flex min-h-[42px] items-center gap-2 rounded-xl border border-black/12 bg-white px-3.5 text-xs font-semibold text-[#0B162C] transition-colors hover:bg-[#F3F0E8] disabled:opacity-45"
+            title="Unduh Rekap Excel (.xls)"
+            className="flex min-h-[42px] items-center gap-1.5 rounded-xl border border-black/12 bg-white px-3 text-xs font-semibold text-[#0B162C] transition-colors hover:bg-[#F3F0E8] disabled:opacity-45"
           >
-            <Download className="h-4 w-4 text-[#0D8A5F]" />
-            <span className="hidden sm:inline">Unduh XLS</span>
+            <FileSpreadsheet className="h-4 w-4 text-[#0D8A5F]" />
+            <span className="hidden sm:inline">XLS</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            disabled={filteredStudents.length === 0}
+            title="Unduh Rekap CSV (.csv)"
+            className="flex min-h-[42px] items-center gap-1.5 rounded-xl border border-black/12 bg-white px-3 text-xs font-semibold text-[#0B162C] transition-colors hover:bg-[#F3F0E8] disabled:opacity-45"
+          >
+            <Download className="h-4 w-4 text-[#C83E2B]" />
+            <span className="hidden sm:inline">CSV</span>
           </button>
           <button
             type="button"
@@ -457,7 +598,7 @@ export function TeacherDashboard({
             className="flex min-h-[42px] items-center gap-1.5 rounded-xl border border-black/12 px-3 text-xs font-semibold text-[#525B6B] transition-colors hover:bg-[#FDF1EF] hover:text-[#C83E2B]"
           >
             <LogOut className="h-4 w-4" />
-            <span className="hidden sm:inline">Keluar</span>
+            <span className="hidden lg:inline">Keluar</span>
           </button>
           <button
             type="button"
@@ -489,6 +630,157 @@ export function TeacherDashboard({
               </button>
             </div>
           )}
+
+          {/* PEERJS P2P HOST ROOM CARD (GitHub Pages Serverless Multiplayer) */}
+          <section className="overflow-hidden rounded-3xl border border-[#D99B26]/45 bg-[#0B182E] text-white shadow-lg">
+            <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-bold uppercase ${
+                      hostStatus.state === 'open'
+                        ? 'bg-[#0D8A5F] text-white'
+                        : 'bg-white/10 text-[#F2B84B]'
+                    }`}
+                  >
+                    <Radio className="h-3.5 w-3.5" />
+                    {hostStatus.state === 'open'
+                      ? `Host Aktif · ${hostStatus.connectedPeers} Siswa`
+                      : hostStatus.state === 'starting'
+                        ? 'Membuka Room...'
+                        : 'Host Room P2P (PeerJS)'}
+                  </span>
+                  <span className="text-xs text-white/70">
+                    Semua nilai tersimpan otomatis di browser ini
+                  </span>
+                </div>
+
+                {hostStatus.state === 'open' && hostStatus.roomCode ? (
+                  <div className="mt-3 flex flex-wrap items-center gap-3">
+                    <div className="rounded-2xl border border-[#F2B84B]/50 bg-[#132645] px-4 py-2">
+                      <p className="text-[10px] font-semibold tracking-wider text-white/65 uppercase">
+                        Kode Room Kelas
+                      </p>
+                      <p className="font-mono text-2xl font-bold tracking-[0.22em] text-[#FDE047] sm:text-3xl">
+                        {hostStatus.roomCode}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyText(hostStatus.roomCode!, 'code')}
+                        className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#F2B84B] px-3.5 text-xs font-bold text-[#0B182E] transition-colors hover:bg-[#E5A935]"
+                      >
+                        {copiedKind === 'code' ? (
+                          <Check className="h-4 w-4" />
+                        ) : (
+                          <Copy className="h-4 w-4" />
+                        )}
+                        <span>{copiedKind === 'code' ? 'Kode Tersalin' : 'Salin Kode'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopyText(buildRoomShareUrl(hostStatus.roomCode!), 'link')
+                        }
+                        className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-white/12 px-3.5 text-xs font-bold text-white transition-colors hover:bg-white/20"
+                      >
+                        {copiedKind === 'link' ? (
+                          <Check className="h-4 w-4 text-[#34D399]" />
+                        ) : (
+                          <Link2 className="h-4 w-4 text-[#F2B84B]" />
+                        )}
+                        <span>
+                          {copiedKind === 'link' ? 'Tautan Tersalin' : 'Salin Tautan Siswa'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() => handleStartHostRoom(true)}
+                        title="Buat Kode Room Baru"
+                        className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-white/10 px-3 text-xs font-semibold text-white/85 hover:bg-white/20 disabled:opacity-50"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        <span>Kode Baru</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleStopHostRoom}
+                        className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#C83E2B]/90 px-3 text-xs font-bold text-white hover:bg-[#C83E2B]"
+                      >
+                        <WifiOff className="h-3.5 w-3.5" />
+                        <span>Tutup Room</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="mt-2 text-xs leading-relaxed text-white/80 sm:text-sm">
+                    Aktifkan perangkat ini sebagai <strong>Host Room</strong> agar hingga 50 siswa dapat bermain bersama langsung di GitHub Pages menggunakan Kode Room tanpa server tambahan.
+                  </p>
+                )}
+
+                {hostStatus.error && (
+                  <p className="mt-2 text-xs font-semibold text-[#FCA5A5]">
+                    {hostStatus.error}
+                  </p>
+                )}
+              </div>
+
+              {hostStatus.state !== 'open' && (
+                <button
+                  type="button"
+                  disabled={busyAction || hostStatus.state === 'starting'}
+                  onClick={() => handleStartHostRoom(false)}
+                  className="flex min-h-[46px] shrink-0 items-center justify-center gap-2 rounded-2xl bg-[#F2B84B] px-5 text-sm font-bold text-[#0B182E] shadow-md transition-colors hover:bg-[#E5A935] disabled:opacity-55"
+                >
+                  <Radio className="h-4 w-4" />
+                  <span>
+                    {hostStatus.state === 'starting'
+                      ? 'Membuka Room...'
+                      : 'Buka Room Kelas (Host)'}
+                  </span>
+                </button>
+              )}
+            </div>
+
+            {/* Practical Teacher Guide Drawer */}
+            <div className="border-t border-white/10 bg-[#081224] px-5 py-3">
+              <button
+                type="button"
+                onClick={() => setShowGuide((prev) => !prev)}
+                className="flex w-full items-center justify-between text-left text-xs font-bold text-[#F2B84B]"
+              >
+                <span className="flex items-center gap-2">
+                  <BookOpen className="h-4 w-4" />
+                  Petunjuk Praktis Guru (Mode Kelas P2P &amp; Unduh Nilai)
+                </span>
+                {showGuide ? (
+                  <ChevronUp className="h-4 w-4" />
+                ) : (
+                  <ChevronDown className="h-4 w-4" />
+                )}
+              </button>
+              {showGuide && (
+                <ol className="mt-2.5 grid grid-cols-1 gap-2 text-xs leading-relaxed text-white/82 sm:grid-cols-2 lg:grid-cols-4">
+                  <li className="rounded-xl bg-white/6 p-2.5">
+                    <strong className="text-[#FDE047]">1. Buka Room:</strong> Klik{' '}
+                    <strong>Buka Room Kelas</strong> agar Kode Room 5 huruf muncul di layar.
+                  </li>
+                  <li className="rounded-xl bg-white/6 p-2.5">
+                    <strong className="text-[#FDE047]">2. Bagikan ke Siswa:</strong> Sebutkan{' '}
+                    <strong>Kode Room</strong> atau kirim <strong>Salin Tautan Siswa</strong> ke grup kelas.
+                  </li>
+                  <li className="rounded-xl bg-white/6 p-2.5">
+                    <strong className="text-[#FDE047]">3. Biarkan Tab Terbuka:</strong> Selama permainan berjalan, jaga tab browser Guru tetap terbuka sebagai Host.
+                  </li>
+                  <li className="rounded-xl bg-white/6 p-2.5">
+                    <strong className="text-[#FDE047]">4. Unduh Rekap Nilai:</strong> Nilai tersimpan otomatis di browser ini. Klik <strong>XLS</strong> atau <strong>CSV</strong> di kanan atas kapan saja.
+                  </li>
+                </ol>
+              )}
+            </div>
+          </section>
 
           {/* KPI Summary Strip */}
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">

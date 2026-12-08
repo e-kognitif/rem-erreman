@@ -23,6 +23,7 @@ import {
   Users,
   Volume2,
   VolumeX,
+  Wifi,
   X,
 } from 'lucide-react';
 import { soundEngine } from './audio/soundEngine';
@@ -49,6 +50,12 @@ import {
   apiSubmitAnswer,
   RealtimeConnection,
 } from './services/realtimeClient';
+import {
+  normalizeRoomCode,
+  peerMultiplayer,
+  readRoomCodeFromUrl,
+  type PeerHostStatus,
+} from './services/peerMultiplayer';
 import {
   AVATAR_PRESETS,
   FACE_CATALOG,
@@ -101,6 +108,7 @@ interface SavedSessionSnapshot {
   answeredCount: number;
   score: number;
   gamePoints: number;
+  roomCode?: string | null;
 }
 
 const CLASS_GRADES = ['1', '2', '3', '4', '5', '6'] as const;
@@ -185,6 +193,13 @@ export function App() {
   const [studentNameInput, setStudentNameInput] = useState('');
   const [selectedGrade, setSelectedGrade] = useState<(typeof CLASS_GRADES)[number]>('4');
   const [selectedSection, setSelectedSection] = useState<'' | (typeof CLASS_SECTIONS)[number]>('');
+  const [roomCodeInput, setRoomCodeInput] = useState<string>(() =>
+    typeof window !== 'undefined' ? readRoomCodeFromUrl() : '',
+  );
+  const [activeRoomCode, setActiveRoomCode] = useState<string | null>(null);
+  const [hostStatus, setHostStatus] = useState<PeerHostStatus>(() =>
+    peerMultiplayer.getHostStatus(),
+  );
   const [selectedAvatar, setSelectedAvatar] = useState<AvatarConfig>({
     ...AVATAR_PRESETS[0].defaultConfig,
   });
@@ -576,8 +591,18 @@ export function App() {
     conn.connect();
     realtimeRef.current = conn;
 
+    const unsubHostStatus = peerMultiplayer.subscribeHostStatus((st) => {
+      setHostStatus(st);
+    });
+    const unsubHostDash = peerMultiplayer.subscribeHostDashboard((dash) => {
+      setTeacherDashboard(dash);
+      setTeacherSettings(dash.settings);
+    });
+
     return () => {
       active = false;
+      unsubHostStatus();
+      unsubHostDash();
       conn.disconnect();
       realtimeRef.current = null;
       if (eventTimerRef.current !== null) {
@@ -599,10 +624,11 @@ export function App() {
       answeredCount,
       score,
       gamePoints,
+      roomCode: activeRoomCode,
     };
     persistSavedSession(snapshot);
     setSavedSession(snapshot);
-  }, [session, phase, answeredCount, score, gamePoints]);
+  }, [session, phase, answeredCount, score, gamePoints, activeRoomCode]);
 
   useEffect(() => {
     soundEngine.setPaused(paused);
@@ -730,7 +756,22 @@ export function App() {
     soundEngine.startSoundscape();
     soundEngine.playUiClick();
 
+    const cleanedRoom = normalizeRoomCode(roomCodeInput);
+
     try {
+      if (cleanedRoom.length > 0) {
+        if (cleanedRoom.length < 4) {
+          throw new Error('Kode Room minimal 4 huruf/angka, atau kosongkan untuk main sendiri.');
+        }
+        await peerMultiplayer.connectToRoom(cleanedRoom);
+        realtimeRef.current?.enablePeerClientMode();
+        setActiveRoomCode(cleanedRoom);
+      } else {
+        peerMultiplayer.disconnectClient();
+        realtimeRef.current?.disablePeerClientMode();
+        setActiveRoomCode(null);
+      }
+
       const res = await apiStartSession(cleanedName, cleanedClass, selectedAvatar);
       const nextSession: ActiveSession = {
         sessionId: res.sessionId,
@@ -773,11 +814,22 @@ export function App() {
 
       setPhase('playing');
       pushEventBanner(
-        res.spawnNearPal
-          ? `Masuk bersamaan di dekat Pohon PAL — berpencar dari ${res.round.seekerName || 'Zaura'}!`
-          : 'Kamu berada jauh dari Pohon PAL — sembunyi atau sentuh Pohon PAL (+30 poin)!',
+        cleanedRoom
+          ? `Terhubung ke Room ${cleanedRoom}! ${
+              res.spawnNearPal
+                ? `Berpencar dari ${res.round.seekerName || 'Zaura'}!`
+                : 'Sembunyi atau sentuh Pohon PAL (+30 poin)!'
+            }`
+          : res.spawnNearPal
+            ? `Masuk bersamaan di dekat Pohon PAL — berpencar dari ${res.round.seekerName || 'Zaura'}!`
+            : 'Kamu berada jauh dari Pohon PAL — sembunyi atau sentuh Pohon PAL (+30 poin)!',
       );
     } catch (err) {
+      if (cleanedRoom) {
+        peerMultiplayer.disconnectClient();
+        realtimeRef.current?.disablePeerClientMode();
+        setActiveRoomCode(null);
+      }
       setStartError(
         err instanceof Error ? err.message : 'Gagal masuk ke lapangan desa.',
       );
@@ -794,6 +846,11 @@ export function App() {
     soundEngine.playUiClick();
 
     try {
+      if (savedSession.roomCode) {
+        await peerMultiplayer.connectToRoom(savedSession.roomCode);
+        realtimeRef.current?.enablePeerClientMode();
+        setActiveRoomCode(savedSession.roomCode);
+      }
       const res = await apiResumeSession(
         savedSession.sessionId,
         savedSession.sessionToken,
@@ -999,6 +1056,11 @@ export function App() {
     persistSavedSession(null);
     setSavedSession(null);
     realtimeRef.current?.joinPlayerSession(null, null);
+    if (peerMultiplayer.isClientConnected()) {
+      peerMultiplayer.disconnectClient();
+      realtimeRef.current?.disablePeerClientMode();
+    }
+    setActiveRoomCode(null);
     soundEngine.playVictory();
     setCelebrateBurst(true);
     setPhase('finished');
@@ -1008,6 +1070,11 @@ export function App() {
     setPaused(false);
     soundEngine.setDucked(false);
     realtimeRef.current?.joinPlayerSession(null, null);
+    if (peerMultiplayer.isClientConnected()) {
+      peerMultiplayer.disconnectClient();
+      realtimeRef.current?.disablePeerClientMode();
+    }
+    setActiveRoomCode(null);
     setSession(null);
     setQuizQueue([]);
     setQuizIndex(0);
@@ -1140,8 +1207,27 @@ export function App() {
             </div>
           </header>
 
-          {/* Subtle drag hint under the 3D showcase avatar */}
-          <div className="pointer-events-none hidden items-center lg:flex">
+          {/* Subtle drag hint + Active Host Room indicator if Teacher minimized Dashboard */}
+          <div className="pointer-events-none hidden flex-col items-start gap-2 lg:flex">
+            {hostStatus.state === 'open' && hostStatus.roomCode && (
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  setShowTeacher(true);
+                }}
+                className="pointer-events-auto ml-4 flex items-center gap-2 rounded-xl border border-[#34D399]/50 bg-[#064E3B]/95 px-3.5 py-2 text-xs font-bold text-white shadow-lg transition-colors hover:bg-[#065F46]"
+              >
+                <Wifi className="h-3.5 w-3.5 text-[#34D399]" />
+                <span>
+                  Host Room Aktif:{' '}
+                  <span className="font-mono tracking-wider text-[#FDE047]">
+                    {hostStatus.roomCode}
+                  </span>{' '}
+                  · {hostStatus.connectedPeers} siswa
+                </span>
+              </button>
+            )}
             <div className="ml-4 rounded-xl bg-[#0B182E]/84 px-3.5 py-2 text-xs font-semibold text-white/90 shadow-md ring-1 ring-white/15">
               Geser karakter 360° · Penjaga:{' '}
               <span className="text-[#F2B84B]">
@@ -1270,6 +1356,33 @@ export function App() {
                         </button>
                       );
                     })}
+                  </div>
+
+                  {/* PeerJS Room Code Input (Join Teacher Host Room for Multiplayer on GitHub Pages) */}
+                  <div className="mt-2.5 border-t border-[#0B182E]/10 pt-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="room-code-input"
+                        className="flex items-center gap-1.5 text-[11px] font-bold text-[#0B182E]"
+                      >
+                        <Wifi className="h-3.5 w-3.5 text-[#0D8A5F]" />
+                        <span>Kode Room Guru</span>
+                      </label>
+                      <span className="text-[10px] font-semibold text-[#525B6B]">
+                        {roomCodeInput.trim()
+                          ? 'Mode Kelas P2P'
+                          : 'Kosongkan = Main Sendiri'}
+                      </span>
+                    </div>
+                    <input
+                      id="room-code-input"
+                      type="text"
+                      maxLength={8}
+                      value={roomCodeInput}
+                      onChange={(e) => setRoomCodeInput(normalizeRoomCode(e.target.value))}
+                      placeholder="Contoh: MDR4K (dari Guru)"
+                      className="mt-1 h-9 w-full rounded-xl border border-[#0B182E]/15 bg-[#FAF6EE]/70 px-3 font-mono text-xs font-bold tracking-[0.2em] text-[#0B182E] uppercase outline-none transition-colors placeholder:font-sans placeholder:font-normal placeholder:tracking-normal placeholder:normal-case focus:border-[#0D8A5F] focus:bg-white"
+                    />
                   </div>
                 </div>
 
@@ -1745,17 +1858,18 @@ export function App() {
             </div>
           </header>
 
-          {/* Active Players Strip (1 to 50 Players in 1 Shared Server Room) */}
-          {phase === 'playing' && round.shuffledPlayerNames.length >= 1 && (
+          {/* Active Players Strip (PeerJS Room or Shared Server) */}
+          {phase === 'playing' && (activeRoomCode || round.shuffledPlayerNames.length >= 1) && (
             <div className="pointer-events-none fixed top-15 left-3 z-25 hidden max-w-xs rounded-xl border border-[#F2B84B]/40 bg-[#0B182E]/88 px-3 py-1.5 text-[11px] text-white shadow-md lg:block">
               <div className="flex items-center gap-1.5 font-bold text-[#F2B84B]">
                 <Users className="h-3.5 w-3.5" />
                 <span>
-                  1 Server Bersama ({round.shuffledPlayerNames.length}/{MAX_SERVER_PLAYERS} Pemain):
+                  {activeRoomCode ? `Room ${activeRoomCode}` : 'Arena Bersama'} (
+                  {round.shuffledPlayerNames.length}/{MAX_SERVER_PLAYERS} Pemain):
                 </span>
               </div>
               <p className="mt-0.5 truncate text-white/85">
-                {round.shuffledPlayerNames.join(' · ')}
+                {round.shuffledPlayerNames.join(' · ') || session.studentName}
               </p>
             </div>
           )}
@@ -1865,12 +1979,10 @@ export function App() {
               <div className="clean-scroll space-y-2.5 overflow-y-auto p-5 text-xs leading-relaxed text-[#374151] sm:text-sm">
                 <div className="rounded-2xl border border-[#0B182E]/10 bg-white p-3.5">
                   <p className="font-display font-bold text-[#0B182E]">
-                    1. 1 Server Bersama (1 – {MAX_SERVER_PLAYERS} Pemain)
+                    1. Gabung Room Kelas (Kode Room Guru)
                   </p>
                   <p className="mt-1">
-                    Langsung main tanpa batas waktu. Masuk sendiri muncul{' '}
-                    <strong>jauh dari Pohon PAL</strong>; masuk bersamaan berkumpul di{' '}
-                    <strong>dekat Pohon PAL</strong>.
+                    Masukkan <strong>Kode Room 5 huruf</strong> dari Guru untuk bermain bersama teman sekelas secara langsung (hingga {MAX_SERVER_PLAYERS} pemain), atau kosongkan untuk berlatih sendiri.
                   </p>
                 </div>
 

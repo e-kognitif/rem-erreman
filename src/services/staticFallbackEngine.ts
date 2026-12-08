@@ -2,6 +2,7 @@ import { QUESTION_BANK, type ServerQuestion } from '../../server/questionBank';
 import {
   AVATAR_PRESETS,
   HIDER_PAL_POINTS,
+  MAX_SERVER_PLAYERS,
   PAL_BONUS_CORRECT_POINTS,
   QUIZ_BATCH_COUNT,
   QUIZ_CORRECT_POINTS,
@@ -36,6 +37,7 @@ import {
   HIDING_SPOTS,
   INITIAL_DOORS,
   WORLD_COLLIDERS,
+  getNearPalSpawnSlot,
   resolveCircleWorldCollision,
 } from '../shared/worldLayout';
 import type { FruitHitEvent, PlayerPalEvent, RealtimeListeners } from './realtimeClient';
@@ -47,6 +49,7 @@ const OPTION_LABELS: readonly ('A' | 'B' | 'C' | 'D')[] = ['A', 'B', 'C', 'D'];
 const FRUIT_KINDS: readonly FruitKind[] = ['mangga', 'salak', 'jeruk', 'jambu'];
 const FRUIT_MAX_RANGE = 16.5;
 const PAL_TREE_DISTANCE = 5.2;
+const SIMULTANEOUS_JOIN_WINDOW_MS = 6500;
 
 interface LocalStoredSession {
   sessionId: string;
@@ -157,6 +160,15 @@ function getSeekerAvatar(persona: 'Zaura' | 'Keenan'): AvatarConfig {
   };
 }
 
+export function hasLocalTeacherPin(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return Boolean(window.localStorage.getItem(TEACHER_PIN_HASH_KEY));
+  } catch {
+    return false;
+  }
+}
+
 class StaticFallbackEngine {
   private sessions = new Map<string, LocalStoredSession>();
   private settings: TeacherSettings = {
@@ -195,13 +207,18 @@ class StaticFallbackEngine {
 
   private activeSessionId: string | null = null;
   private botTimer: number | null = null;
+  private broadcastTimer: number | null = null;
+  private playersDirty = false;
   private botWaypointIndex = 0;
   private botInspectSpotId: string | null = null;
   private botInspectUntil = 0;
   private lastBotThrowAt = 0;
   private farSpawnCursor = 0;
+  private lastJoinTimestampMs = 0;
+  private recentBatchSessionIds: string[] = [];
   private loaded = false;
   private localTeacherToken: string | null = null;
+  private hostActive = false;
 
   private ensureLoaded(): void {
     if (this.loaded) return;
@@ -243,6 +260,21 @@ class StaticFallbackEngine {
     } catch {
       // Ignore storage quota errors
     }
+  }
+
+  public setHostActive(active: boolean): void {
+    this.ensureLoaded();
+    this.hostActive = active;
+    if (active) {
+      this.startLoops();
+    } else {
+      this.stopLoopsIfIdle();
+    }
+  }
+
+  public getTeacherDashboard(): TeacherDashboardPayload {
+    this.ensureLoaded();
+    return this.buildTeacherDashboard();
   }
 
   private ensureBotSeeker(): RemotePlayerState {
@@ -419,9 +451,13 @@ class StaticFallbackEngine {
     return idx >= 0 ? idx + 1 : board.length + 1;
   }
 
+  private getRealOnlinePlayers(): RemotePlayerState[] {
+    return Array.from(this.players.values()).filter((p) => !p.isNpc);
+  }
+
   private syncRoundCounts(): void {
     this.ensureBotSeeker();
-    const reals = Array.from(this.players.values()).filter((p) => !p.isNpc);
+    const reals = this.getRealOnlinePlayers();
     this.roundState.activePlayerCount = reals.filter(
       (p) => p.participantStatus === 'in_game',
     ).length;
@@ -452,21 +488,36 @@ class StaticFallbackEngine {
     const dash = this.buildTeacherDashboard();
     this.listeners.forEach((l) => {
       l.onLeaderboard(board, now);
-      if (this.localTeacherToken) {
+      if (this.localTeacherToken || this.hostActive) {
         l.onTeacherDashboard?.(dash);
       }
     });
   }
 
-  private startBotLoop(): void {
-    if (this.botTimer !== null || typeof window === 'undefined') return;
-    this.botTimer = window.setInterval(() => this.tickBot(), 80);
+  private startLoops(): void {
+    if (typeof window === 'undefined') return;
+    if (this.botTimer === null) {
+      this.botTimer = window.setInterval(() => this.tickBot(), 80);
+    }
+    if (this.broadcastTimer === null) {
+      this.broadcastTimer = window.setInterval(() => {
+        if (!this.playersDirty) return;
+        this.playersDirty = false;
+        this.emitPlayers();
+      }, 66);
+    }
   }
 
-  private stopBotLoopIfIdle(): void {
-    if (this.listeners.size === 0 && this.botTimer !== null) {
-      window.clearInterval(this.botTimer);
-      this.botTimer = null;
+  private stopLoopsIfIdle(): void {
+    if (this.listeners.size === 0 && !this.hostActive) {
+      if (this.botTimer !== null) {
+        window.clearInterval(this.botTimer);
+        this.botTimer = null;
+      }
+      if (this.broadcastTimer !== null) {
+        window.clearInterval(this.broadcastTimer);
+        this.broadcastTimer = null;
+      }
     }
   }
 
@@ -517,7 +568,7 @@ class StaticFallbackEngine {
         bot.z = Math.round(resolved.z * 100) / 100;
         bot.yaw = Math.round(Math.atan2(dx, dz) * 1000) / 1000;
         bot.speed = speed;
-        this.emitPlayers();
+        this.playersDirty = true;
       }
       return;
     }
@@ -632,9 +683,8 @@ class StaticFallbackEngine {
       bot.z = Math.round(resolved.z * 100) / 100;
       bot.yaw = Math.round(Math.atan2(dx, dz) * 1000) / 1000;
       bot.speed = moveSpeed;
+      this.playersDirty = true;
     }
-
-    this.emitPlayers();
 
     // Throw fruit if target is in range & line of sight
     const cooldownMs = isHard ? 1250 : 1950;
@@ -724,7 +774,7 @@ class StaticFallbackEngine {
   public subscribe(listener: RealtimeListeners): void {
     this.ensureLoaded();
     this.listeners.add(listener);
-    this.startBotLoop();
+    this.startLoops();
     window.setTimeout(() => {
       listener.onConnectionChange?.(true);
       listener.onLeaderboard(this.getSortedLeaderboard(), new Date().toISOString());
@@ -739,7 +789,7 @@ class StaticFallbackEngine {
 
   public unsubscribe(listener: RealtimeListeners): void {
     this.listeners.delete(listener);
-    this.stopBotLoopIfIdle();
+    this.stopLoopsIfIdle();
   }
 
   public getLeaderboard() {
@@ -762,16 +812,94 @@ class StaticFallbackEngine {
     };
   }
 
+  private computeJoinSpawn(sessionId: string): {
+    x: number;
+    z: number;
+    yaw: number;
+    spawnNearPal: boolean;
+    invulnerableUntil: number;
+  } {
+    const now = Date.now();
+    const isSimultaneous =
+      now - this.lastJoinTimestampMs <= SIMULTANEOUS_JOIN_WINDOW_MS &&
+      this.recentBatchSessionIds.length > 0;
+    this.lastJoinTimestampMs = now;
+
+    if (!isSimultaneous) {
+      this.recentBatchSessionIds = [sessionId];
+      const slot = FAR_FROM_PAL_SPAWNS[this.farSpawnCursor % FAR_FROM_PAL_SPAWNS.length];
+      const tier = Math.floor(this.farSpawnCursor / FAR_FROM_PAL_SPAWNS.length);
+      this.farSpawnCursor += 1;
+      const offsetAngle = (this.farSpawnCursor * 1.37) % (Math.PI * 2);
+      const offsetDist = tier > 0 ? 1.35 * (tier % 3) : 0;
+      const x = Math.max(
+        -FIELD_HALF_SIZE + 2,
+        Math.min(
+          FIELD_HALF_SIZE - 2,
+          Math.round((slot.x + Math.cos(offsetAngle) * offsetDist) * 100) / 100,
+        ),
+      );
+      const z = Math.max(
+        -FIELD_HALF_SIZE + 2,
+        Math.min(
+          FIELD_HALF_SIZE - 2,
+          Math.round((slot.z + Math.sin(offsetAngle) * offsetDist) * 100) / 100,
+        ),
+      );
+      return {
+        x,
+        z,
+        yaw: slot.yaw,
+        spawnNearPal: false,
+        invulnerableUntil: now + 3800,
+      };
+    }
+
+    if (!this.recentBatchSessionIds.includes(sessionId)) {
+      this.recentBatchSessionIds.push(sessionId);
+    }
+
+    this.recentBatchSessionIds.forEach((sid, idx) => {
+      const existing = this.players.get(sid);
+      if (existing && sid !== sessionId && existing.participantStatus === 'in_game') {
+        const nearSlot = getNearPalSpawnSlot(idx);
+        existing.x = nearSlot.x;
+        existing.z = nearSlot.z;
+        existing.yaw = nearSlot.yaw;
+        existing.invulnerableUntil = now + 5500;
+      }
+    });
+
+    const myIdx = Math.max(0, this.recentBatchSessionIds.indexOf(sessionId));
+    const nearSlot = getNearPalSpawnSlot(myIdx);
+    return {
+      x: nearSlot.x,
+      z: nearSlot.z,
+      yaw: nearSlot.yaw,
+      spawnNearPal: true,
+      invulnerableUntil: now + 5500,
+    };
+  }
+
   public startSession(
     studentName: string,
     className: ClassRoom,
     avatar: AvatarConfig,
+    isLocalSolo = true,
   ): StartSessionResponse {
     this.ensureLoaded();
     const cleanedName = studentName.trim().slice(0, 60);
     const cleanedClass = className.trim().slice(0, 16).toUpperCase();
     if (cleanedName.length < 2) {
       throw new Error('Asmana Sampeyan minimal 2 huruf.');
+    }
+
+    // Enforce 50-player cap cleanly
+    const onlineReals = this.getRealOnlinePlayers();
+    if (onlineReals.length >= MAX_SERVER_PLAYERS) {
+      const toPrune =
+        onlineReals.find((p) => p.participantStatus === 'spectating') ?? onlineReals[0];
+      if (toPrune) this.players.delete(toPrune.sessionId);
     }
 
     const sessionId = randomId();
@@ -803,8 +931,7 @@ class StaticFallbackEngine {
     };
     this.sessions.set(sessionId, record);
 
-    const slot = FAR_FROM_PAL_SPAWNS[this.farSpawnCursor % FAR_FROM_PAL_SPAWNS.length];
-    this.farSpawnCursor += 1;
+    const spawn = this.computeJoinSpawn(sessionId);
 
     const live: RemotePlayerState = {
       sessionId,
@@ -813,10 +940,10 @@ class StaticFallbackEngine {
       avatar: record.avatar,
       role: 'hider',
       participantStatus: 'in_game',
-      x: slot.x,
+      x: spawn.x,
       y: 0,
-      z: slot.z,
-      yaw: slot.yaw,
+      z: spawn.z,
+      yaw: spawn.yaw,
       speed: 0,
       isHiding: false,
       hidingSpotId: null,
@@ -824,7 +951,7 @@ class StaticFallbackEngine {
       isCaught: false,
       hasEscapedPal: false,
       isAnswering: false,
-      invulnerableUntil: Date.now() + 3800,
+      invulnerableUntil: spawn.invulnerableUntil,
       score: 0,
       gamePoints: 0,
       foundCount: 0,
@@ -832,7 +959,9 @@ class StaticFallbackEngine {
       status: 'playing',
     };
 
-    this.activeSessionId = sessionId;
+    if (isLocalSolo) {
+      this.activeSessionId = sessionId;
+    }
     this.players.set(sessionId, live);
     this.syncRoundCounts();
     this.persist();
@@ -851,7 +980,7 @@ class StaticFallbackEngine {
       spawnX: live.x,
       spawnZ: live.z,
       spawnYaw: live.yaw,
-      spawnNearPal: false,
+      spawnNearPal: spawn.spawnNearPal,
       answeredIds: [],
       doors: this.doors.map((d) => ({ ...d })),
       players: Array.from(this.players.values()).map((p) => ({ ...p })),
@@ -860,7 +989,7 @@ class StaticFallbackEngine {
     };
   }
 
-  public resumeSession(sessionId: string): ResumeSessionResponse {
+  public resumeSession(sessionId: string, isLocalSolo = true): ResumeSessionResponse {
     this.ensureLoaded();
     const record = this.sessions.get(sessionId);
     if (!record) {
@@ -901,7 +1030,9 @@ class StaticFallbackEngine {
       };
       this.players.set(sessionId, live);
     }
-    this.activeSessionId = sessionId;
+    if (isLocalSolo) {
+      this.activeSessionId = sessionId;
+    }
     this.syncRoundCounts();
     this.emitPlayers();
 
@@ -1112,44 +1243,79 @@ class StaticFallbackEngine {
     };
   }
 
+  public removeLivePlayer(sessionId: string): void {
+    if (!this.players.has(sessionId)) return;
+    this.players.delete(sessionId);
+    if (this.activeSessionId === sessionId) {
+      this.activeSessionId = null;
+    }
+    this.syncRoundCounts();
+    this.emitPlayers();
+    this.emitRound();
+    this.emitLeaderboardAndTeacher();
+  }
+
   public joinOrLeavePlayer(sessionId: string | null): void {
     this.ensureLoaded();
     if (!sessionId) {
       if (this.activeSessionId) {
-        this.players.delete(this.activeSessionId);
-        this.activeSessionId = null;
-        this.syncRoundCounts();
-        this.emitPlayers();
+        this.removeLivePlayer(this.activeSessionId);
       }
       return;
     }
     this.activeSessionId = sessionId;
   }
 
-  public moveLocalPlayer(x: number, z: number, yaw: number, speed: number): void {
-    if (!this.activeSessionId) return;
-    const p = this.players.get(this.activeSessionId);
+  public movePlayer(
+    sessionId: string | null,
+    x: number,
+    z: number,
+    yaw: number,
+    speed: number,
+  ): void {
+    const sid = sessionId ?? this.activeSessionId;
+    if (!sid) return;
+    const p = this.players.get(sid);
     if (!p || p.participantStatus !== 'in_game') return;
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return;
     p.x = Math.max(-FIELD_HALF_SIZE, Math.min(FIELD_HALF_SIZE, Math.round(x * 100) / 100));
     p.z = Math.max(-FIELD_HALF_SIZE, Math.min(FIELD_HALF_SIZE, Math.round(z * 100) / 100));
-    p.yaw = Math.round(yaw * 1000) / 1000;
-    p.speed = Math.round(speed * 100) / 100;
+    if (Number.isFinite(yaw)) p.yaw = Math.round(yaw * 1000) / 1000;
+    if (Number.isFinite(speed)) {
+      p.speed = Math.max(-8, Math.min(16, Math.round(speed * 100) / 100));
+    }
+    this.playersDirty = true;
   }
 
-  public toggleDoor(doorId: string): void {
+  public moveLocalPlayer(x: number, z: number, yaw: number, speed: number): void {
+    this.movePlayer(this.activeSessionId, x, z, yaw, speed);
+  }
+
+  public toggleDoor(doorId: string, sessionId?: string | null): void {
     const door = this.doors.find((d) => d.id === doorId);
     if (!door) return;
+    if (sessionId) {
+      const p = this.players.get(sessionId);
+      if (!p || p.participantStatus !== 'in_game') return;
+      if (Math.hypot(door.x - p.x, door.z - p.z) > 5.4) return;
+    }
     door.isOpen = !door.isOpen;
     this.emitDoors();
   }
 
-  public setHideState(isHiding: boolean, spotId: string | null): void {
-    if (!this.activeSessionId) return;
-    const p = this.players.get(this.activeSessionId);
+  public setHideState(
+    isHiding: boolean,
+    spotId: string | null,
+    sessionId?: string | null,
+  ): void {
+    const sid = sessionId ?? this.activeSessionId;
+    if (!sid) return;
+    const p = this.players.get(sid);
     if (!p || p.participantStatus !== 'in_game') return;
     if (isHiding && spotId) {
       const spot = HIDING_SPOTS.find((s) => s.id === spotId);
       if (!spot) return;
+      if (Math.hypot(spot.x - p.x, spot.z - p.z) > spot.radius + 3.0) return;
       p.isHiding = true;
       p.hidingSpotId = spot.id;
       p.hidingSpotLabel = spot.label;
@@ -1161,12 +1327,14 @@ class StaticFallbackEngine {
       p.hidingSpotId = null;
       p.hidingSpotLabel = null;
     }
+    this.playersDirty = true;
     this.emitPlayers();
   }
 
-  public triggerPalTree(): void {
-    if (!this.activeSessionId) return;
-    const p = this.players.get(this.activeSessionId);
+  public triggerPalTree(sessionId?: string | null): void {
+    const sid = sessionId ?? this.activeSessionId;
+    if (!sid) return;
+    const p = this.players.get(sid);
     if (!p || p.participantStatus !== 'in_game' || p.isCaught || p.hasEscapedPal) return;
     if (Math.hypot(p.x, p.z) > PAL_TREE_DISTANCE) return;
 
@@ -1262,26 +1430,50 @@ class StaticFallbackEngine {
 
   public teacherNewRound() {
     this.ensureLoaded();
+    const realPlayers = this.getRealOnlinePlayers();
     this.roundState.roundNumber += 1;
-    if (this.activeSessionId) {
-      const p = this.players.get(this.activeSessionId);
-      if (p) {
-        p.participantStatus = 'in_game';
-        p.isCaught = false;
-        p.hasEscapedPal = false;
-        p.isHiding = false;
-        p.x = 0;
-        p.z = 8.5;
-        p.yaw = Math.PI;
-        p.invulnerableUntil = Date.now() + 6000;
+    this.roundState.caughtSessionIds = [];
+    this.roundState.palSessionIds = [];
+    const now = Date.now();
+
+    realPlayers.forEach((p, idx) => {
+      const slot = getNearPalSpawnSlot(idx);
+      p.participantStatus = 'in_game';
+      p.role = 'hider';
+      p.isCaught = false;
+      p.hasEscapedPal = false;
+      p.isAnswering = false;
+      p.isHiding = false;
+      p.hidingSpotId = null;
+      p.hidingSpotLabel = null;
+      p.x = slot.x;
+      p.z = slot.z;
+      p.yaw = slot.yaw;
+      p.speed = 0;
+      p.invulnerableUntil = now + 6000;
+      const s = this.sessions.get(p.sessionId);
+      if (s) {
+        s.pendingQuizReason = null;
+        s.pendingQuestionIds = [];
+        s.pendingAnsweredCount = 0;
       }
-    }
+    });
+
     const bot = this.ensureBotSeeker();
     bot.x = 0;
     bot.z = 2.8;
+    bot.yaw = Math.PI;
     this.syncRoundCounts();
+    this.roundState.shuffledPlayerNames = fisherYatesShuffle(
+      realPlayers.map((p) => p.studentName),
+    );
+    this.roundState.lastEventText =
+      realPlayers.length > 0
+        ? `${realPlayers.length} pemain berkumpul di dekat Pohon PAL! Urutan: ${this.roundState.shuffledPlayerNames.slice(0, 6).join(' · ')}`
+        : `Pohon PAL dijaga oleh ${this.roundState.seekerName}.`;
     this.emitRound();
     this.emitPlayers();
+    this.emitLeaderboardAndTeacher();
     return { ok: true, round: { ...this.roundState }, dashboard: this.buildTeacherDashboard() };
   }
 
@@ -1302,6 +1494,8 @@ class StaticFallbackEngine {
     this.players.clear();
     this.ensureBotSeeker();
     this.roundState.roundNumber = 1;
+    this.roundState.caughtSessionIds = [];
+    this.roundState.palSessionIds = [];
     this.syncRoundCounts();
     this.persist();
     this.emitRound();

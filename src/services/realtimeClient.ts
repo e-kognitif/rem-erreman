@@ -17,6 +17,7 @@ import type {
   TeacherSettings,
   WorldDoorState,
 } from '../shared/types';
+import { peerMultiplayer } from './peerMultiplayer';
 import { staticFallbackEngine } from './staticFallbackEngine';
 
 const RAW_API_BASE =
@@ -27,7 +28,7 @@ const RAW_API_BASE =
 
 const API_BASE = RAW_API_BASE.replace(/\/+$/, '');
 
-function isKnownStaticHost(): boolean {
+export function isKnownStaticHost(): boolean {
   if (API_BASE.length > 0) return false;
   if (typeof window === 'undefined') return false;
   const host = window.location.hostname.toLowerCase();
@@ -39,6 +40,10 @@ function isKnownStaticHost(): boolean {
 }
 
 let forceStaticMode = isKnownStaticHost();
+
+export function isStaticModeActive(): boolean {
+  return forceStaticMode || peerMultiplayer.isHostRunning();
+}
 
 function apiUrl(path: string): string {
   return `${API_BASE}${path}`;
@@ -73,8 +78,9 @@ async function parseJson<T>(res: Response): Promise<T> {
 async function withServerOrStatic<T>(
   serverFn: () => Promise<T>,
   staticFn: () => T | Promise<T>,
+  preferStatic = false,
 ): Promise<T> {
-  if (forceStaticMode) {
+  if (preferStatic || forceStaticMode) {
     return staticFn();
   }
   try {
@@ -93,6 +99,9 @@ export async function apiStartSession(
   className: ClassRoom,
   avatar: AvatarConfig,
 ): Promise<StartSessionResponse> {
+  if (peerMultiplayer.isClientConnected()) {
+    return peerMultiplayer.clientStartSession(studentName, className, avatar);
+  }
   return withServerOrStatic(
     async () => {
       const res = await fetch(apiUrl('/api/sessions/start'), {
@@ -103,6 +112,7 @@ export async function apiStartSession(
       return parseJson<StartSessionResponse>(res);
     },
     () => staticFallbackEngine.startSession(studentName, className, avatar),
+    peerMultiplayer.isHostRunning(),
   );
 }
 
@@ -110,6 +120,9 @@ export async function apiResumeSession(
   sessionId: string,
   sessionToken: string,
 ): Promise<ResumeSessionResponse> {
+  if (peerMultiplayer.isClientConnected()) {
+    return peerMultiplayer.clientResumeSession(sessionId);
+  }
   return withServerOrStatic(
     async () => {
       const res = await fetch(
@@ -125,6 +138,7 @@ export async function apiResumeSession(
       return parseJson<ResumeSessionResponse>(res);
     },
     () => staticFallbackEngine.resumeSession(sessionId),
+    peerMultiplayer.isHostRunning(),
   );
 }
 
@@ -133,6 +147,9 @@ export async function apiSubmitAnswer(
   sessionToken: string,
   payload: SubmitAnswerRequest,
 ): Promise<SubmitAnswerResponse> {
+  if (peerMultiplayer.isClientConnected()) {
+    return peerMultiplayer.clientSubmitAnswer(sessionId, payload);
+  }
   return withServerOrStatic(
     async () => {
       const res = await fetch(
@@ -149,6 +166,7 @@ export async function apiSubmitAnswer(
       return parseJson<SubmitAnswerResponse>(res);
     },
     () => staticFallbackEngine.submitAnswer(sessionId, payload),
+    peerMultiplayer.isHostRunning(),
   );
 }
 
@@ -164,6 +182,9 @@ export async function apiRespawnSession(
   players: RemotePlayerState[];
   round: RoundStateSnapshot;
 }> {
+  if (peerMultiplayer.isClientConnected()) {
+    return peerMultiplayer.clientRespawnSession(sessionId);
+  }
   return withServerOrStatic(
     async () => {
       const res = await fetch(
@@ -179,6 +200,7 @@ export async function apiRespawnSession(
       return parseJson(res);
     },
     () => staticFallbackEngine.respawnSession(sessionId),
+    peerMultiplayer.isHostRunning(),
   );
 }
 
@@ -193,6 +215,9 @@ export async function apiFinishSession(
   answeredCount: number;
   rank: number;
 }> {
+  if (peerMultiplayer.isClientConnected()) {
+    return peerMultiplayer.clientFinishSession(sessionId);
+  }
   return withServerOrStatic(
     async () => {
       const res = await fetch(
@@ -208,6 +233,7 @@ export async function apiFinishSession(
       return parseJson(res);
     },
     () => staticFallbackEngine.finishSession(sessionId),
+    peerMultiplayer.isHostRunning(),
   );
 }
 
@@ -216,12 +242,16 @@ export async function apiGetLeaderboard(): Promise<{
   totalQuestions: number;
   updatedAt: string;
 }> {
+  if (peerMultiplayer.isClientConnected()) {
+    return peerMultiplayer.rpcCall('getLeaderboard');
+  }
   return withServerOrStatic(
     async () => {
       const res = await fetch(apiUrl('/api/leaderboard'));
       return parseJson(res);
     },
     () => staticFallbackEngine.getLeaderboard(),
+    peerMultiplayer.isHostRunning(),
   );
 }
 
@@ -231,12 +261,16 @@ export async function apiGetWorldState(): Promise<{
   round: RoundStateSnapshot;
   settings: TeacherSettings;
 }> {
+  if (peerMultiplayer.isClientConnected()) {
+    return peerMultiplayer.rpcCall('getWorldState');
+  }
   return withServerOrStatic(
     async () => {
       const res = await fetch(apiUrl('/api/world/state'));
       return parseJson(res);
     },
     () => staticFallbackEngine.getWorldState(),
+    peerMultiplayer.isHostRunning(),
   );
 }
 
@@ -253,6 +287,7 @@ export async function apiTeacherLogin(
       return parseJson(res);
     },
     () => staticFallbackEngine.teacherLogin(passcode),
+    peerMultiplayer.isHostRunning(),
   );
 }
 
@@ -273,6 +308,7 @@ export async function apiTeacherUpdateSettings(
       return parseJson(res);
     },
     () => staticFallbackEngine.teacherUpdateSettings(settings),
+    peerMultiplayer.isHostRunning() || token.startsWith('static-teacher-'),
   );
 }
 
@@ -288,6 +324,7 @@ export async function apiTeacherStartNewRound(
       return parseJson(res);
     },
     () => staticFallbackEngine.teacherNewRound(),
+    peerMultiplayer.isHostRunning() || token.startsWith('static-teacher-'),
   );
 }
 
@@ -307,6 +344,7 @@ export async function apiTeacherDeleteSession(
       return parseJson(res);
     },
     () => staticFallbackEngine.teacherDeleteSession(sessionId),
+    peerMultiplayer.isHostRunning() || token.startsWith('static-teacher-'),
   );
 }
 
@@ -322,6 +360,7 @@ export async function apiTeacherResetAll(
       return parseJson(res);
     },
     () => staticFallbackEngine.teacherResetAll(),
+    peerMultiplayer.isHostRunning() || token.startsWith('static-teacher-'),
   );
 }
 
@@ -371,6 +410,8 @@ export class RealtimeConnection {
   private retryDelay = 1000;
   private closedManually = false;
   private usingStatic = false;
+  private usingPeerClient = false;
+  private unsubPeerClient: (() => void) | null = null;
   private teacherToken: string | null = null;
   private playerAuth: { sessionId: string; sessionToken: string } | null = null;
   private lastPose: { x: number; z: number; yaw: number } | null = null;
@@ -382,6 +423,10 @@ export class RealtimeConnection {
 
   public connect(): void {
     this.closedManually = false;
+    if (peerMultiplayer.isClientConnected()) {
+      this.enablePeerClientMode();
+      return;
+    }
     if (forceStaticMode) {
       this.activateStaticMode();
       return;
@@ -389,8 +434,43 @@ export class RealtimeConnection {
     this.openSocket();
   }
 
+  public enablePeerClientMode(): void {
+    if (this.usingStatic) {
+      staticFallbackEngine.unsubscribe(this.listeners);
+      this.usingStatic = false;
+    }
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.ws) {
+      this.ws.close();
+      this.ws = null;
+    }
+    if (!this.usingPeerClient) {
+      this.usingPeerClient = true;
+      this.unsubPeerClient = peerMultiplayer.subscribeClientEvents(this.listeners);
+    }
+    this.listeners.onConnectionChange?.(peerMultiplayer.isClientConnected());
+  }
+
+  public disablePeerClientMode(): void {
+    if (this.unsubPeerClient) {
+      this.unsubPeerClient();
+      this.unsubPeerClient = null;
+    }
+    this.usingPeerClient = false;
+    if (!this.closedManually) {
+      if (forceStaticMode) {
+        this.activateStaticMode();
+      } else if (!this.ws) {
+        this.openSocket();
+      }
+    }
+  }
+
   private activateStaticMode(): void {
-    if (this.usingStatic) return;
+    if (this.usingStatic || this.usingPeerClient) return;
     this.usingStatic = true;
     forceStaticMode = true;
     if (this.reconnectTimer !== null) {
@@ -409,7 +489,7 @@ export class RealtimeConnection {
 
   public setTeacherToken(token: string | null): void {
     this.teacherToken = token;
-    if (this.usingStatic) return;
+    if (this.usingStatic || this.usingPeerClient) return;
     if (token && this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ type: 'auth:teacher', token }));
     }
@@ -423,7 +503,21 @@ export class RealtimeConnection {
     if (sessionId && sessionToken) {
       this.playerAuth = { sessionId, sessionToken };
       if (initialPose) this.lastPose = { ...initialPose };
-      if (this.usingStatic || forceStaticMode) {
+      if (this.usingPeerClient || peerMultiplayer.isClientConnected()) {
+        this.enablePeerClientMode();
+        if (this.lastPose) {
+          peerMultiplayer.sendClientEvent({
+            type: 'player:move',
+            sessionId,
+            x: this.lastPose.x,
+            z: this.lastPose.z,
+            yaw: this.lastPose.yaw,
+            speed: 0,
+          });
+        }
+        return;
+      }
+      if (this.usingStatic || forceStaticMode || peerMultiplayer.isHostRunning()) {
         this.activateStaticMode();
         staticFallbackEngine.joinOrLeavePlayer(sessionId);
         return;
@@ -439,7 +533,14 @@ export class RealtimeConnection {
         );
       }
     } else {
-      if (this.usingStatic) {
+      if (this.usingPeerClient) {
+        if (this.playerAuth) {
+          peerMultiplayer.sendClientEvent({
+            type: 'player:leave',
+            sessionId: this.playerAuth.sessionId,
+          });
+        }
+      } else if (this.usingStatic) {
         staticFallbackEngine.joinOrLeavePlayer(null);
       } else if (this.playerAuth && this.ws && this.ws.readyState === WebSocket.OPEN) {
         this.ws.send(JSON.stringify({ type: 'player:leave' }));
@@ -451,6 +552,17 @@ export class RealtimeConnection {
 
   public sendPlayerMove(x: number, z: number, yaw: number, speed: number): void {
     this.lastPose = { x, z, yaw };
+    if (this.usingPeerClient && this.playerAuth) {
+      peerMultiplayer.sendClientEvent({
+        type: 'player:move',
+        sessionId: this.playerAuth.sessionId,
+        x,
+        z,
+        yaw,
+        speed,
+      });
+      return;
+    }
     if (this.usingStatic) {
       staticFallbackEngine.moveLocalPlayer(x, z, yaw, speed);
       return;
@@ -462,6 +574,14 @@ export class RealtimeConnection {
   }
 
   public sendToggleDoor(doorId: string): void {
+    if (this.usingPeerClient && this.playerAuth) {
+      peerMultiplayer.sendClientEvent({
+        type: 'door:toggle',
+        sessionId: this.playerAuth.sessionId,
+        doorId,
+      });
+      return;
+    }
     if (this.usingStatic) {
       staticFallbackEngine.toggleDoor(doorId);
       return;
@@ -473,6 +593,15 @@ export class RealtimeConnection {
   }
 
   public sendHideState(isHiding: boolean, hidingSpotId: string | null): void {
+    if (this.usingPeerClient && this.playerAuth) {
+      peerMultiplayer.sendClientEvent({
+        type: 'player:hide',
+        sessionId: this.playerAuth.sessionId,
+        isHiding,
+        hidingSpotId,
+      });
+      return;
+    }
     if (this.usingStatic) {
       staticFallbackEngine.setHideState(isHiding, hidingSpotId);
       return;
@@ -490,6 +619,13 @@ export class RealtimeConnection {
   }
 
   public sendPalTree(): void {
+    if (this.usingPeerClient && this.playerAuth) {
+      peerMultiplayer.sendClientEvent({
+        type: 'player:pal',
+        sessionId: this.playerAuth.sessionId,
+      });
+      return;
+    }
     if (this.usingStatic) {
       staticFallbackEngine.triggerPalTree();
       return;
@@ -501,6 +637,13 @@ export class RealtimeConnection {
   }
 
   public sendRespawn(): void {
+    if (this.usingPeerClient && this.playerAuth) {
+      peerMultiplayer.sendClientEvent({
+        type: 'player:respawn',
+        sessionId: this.playerAuth.sessionId,
+      });
+      return;
+    }
     if (this.usingStatic) {
       if (this.playerAuth) {
         staticFallbackEngine.respawnSession(this.playerAuth.sessionId);
@@ -528,7 +671,7 @@ export class RealtimeConnection {
   }
 
   private openSocket(): void {
-    if (typeof window === 'undefined' || this.closedManually) return;
+    if (typeof window === 'undefined' || this.closedManually || this.usingPeerClient) return;
     if (forceStaticMode) {
       this.activateStaticMode();
       return;
@@ -662,6 +805,7 @@ export class RealtimeConnection {
       socket.onclose = () => {
         if (this.ws !== socket) return;
         this.ws = null;
+        if (this.usingPeerClient) return;
         if (forceStaticMode) {
           this.activateStaticMode();
           return;
@@ -681,7 +825,7 @@ export class RealtimeConnection {
   }
 
   private scheduleReconnect(): void {
-    if (this.closedManually || this.reconnectTimer !== null) return;
+    if (this.closedManually || this.reconnectTimer !== null || this.usingPeerClient) return;
     if (forceStaticMode) {
       this.activateStaticMode();
       return;
@@ -695,6 +839,11 @@ export class RealtimeConnection {
 
   public disconnect(): void {
     this.closedManually = true;
+    if (this.unsubPeerClient) {
+      this.unsubPeerClient();
+      this.unsubPeerClient = null;
+    }
+    this.usingPeerClient = false;
     if (this.usingStatic) {
       staticFallbackEngine.unsubscribe(this.listeners);
       this.usingStatic = false;
